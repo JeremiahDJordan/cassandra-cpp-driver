@@ -76,7 +76,11 @@ void WaitForCallback::on_chain_timeout() {
   if (handler_->is_finished_) return;
 
   handler_->on_error(WaitForHandler::WAIT_FOR_ERROR_REQUEST_TIMEOUT, "Request timed out");
-  handler_->schedule();
+  if (handler_->connection_) {
+    handler_->schedule();
+  } else { // Setting the keyspace of the connection timed out before the requests were written
+    handler_->finish();
+  }
 }
 
 ChainedRequestCallback::Ptr WaitForHandler::callback(const WaitforRequestVec& requests) {
