@@ -296,23 +296,21 @@ void RequestHandler::set_response(const Host::Ptr& host, const Response::Ptr& re
 }
 
 void RequestHandler::set_error(CassError code, const String& message) {
+  // Keep the request running while other executions are still in flight.
+  if (code == CASS_ERROR_LIB_NO_HOSTS_AVAILABLE && --running_executions_ > 0) return;
+
   stop_request();
-  bool skip = (code == CASS_ERROR_LIB_NO_HOSTS_AVAILABLE && --running_executions_ > 0);
-  if (!skip) {
-    future_->set_error(code, message);
-  }
+  future_->set_error(code, message);
 }
 
 void RequestHandler::set_error(const Host::Ptr& host, CassError code, const String& message) {
-  stop_request();
-  bool skip = (code == CASS_ERROR_LIB_NO_HOSTS_AVAILABLE && --running_executions_ > 0);
-  if (!skip) {
-    if (host) {
-      future_->set_error_with_address(host->address(), code, message);
-    } else {
-      set_error(code, message);
-    }
+  if (!host) {
+    set_error(code, message);
+    return;
   }
+
+  stop_request();
+  future_->set_error_with_address(host->address(), code, message);
   if (Logger::log_level() >= CASS_LOG_TRACE) {
     request_tries_.push_back(RequestTry(host->address(), code));
   }
