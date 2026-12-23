@@ -487,11 +487,15 @@ void RequestProcessor::start_coalescing() {
 }
 
 void RequestProcessor::on_timeout(MicroTimer* timer) {
+  // Keep alive; processing the last request can close the processor.
+  Ptr processor(this);
+
   // Don't process for more time than the coalesce delay.
   uint64_t processing_time =
       std::min((io_time_during_coalesce_ * settings_.new_request_ratio) / 100,
                settings_.coalesce_delay_us * 1000);
   int processed = process_requests(processing_time);
+  if (!connection_pool_manager_) return; // Closed
 
   connection_pool_manager_->flush();
 
@@ -524,7 +528,10 @@ void RequestProcessor::on_timeout(MicroTimer* timer) {
 }
 
 void RequestProcessor::on_async(Async* async) {
+  Ptr processor(this); // Keep alive
+
   process_requests(0);
+  if (!connection_pool_manager_) return; // Closed
 
   connection_pool_manager_->flush();
 
@@ -569,6 +576,8 @@ int RequestProcessor::process_requests(uint64_t processing_time) {
       }
       request_handler->dec_ref();
     }
+
+    if (!connection_pool_manager_) break; // Closed
 
     if ((processed & 0x3F) == 0 && // Check the finish time every 64 requests
         uv_hrtime() >= finish_time) {
