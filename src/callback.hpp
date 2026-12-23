@@ -71,8 +71,14 @@ public:
   Callback(const Callback& other)
       : invoker_(other.invoker_ ? other.invoker_->copy(&storage_) : NULL) {}
 
+  ~Callback() { reset(); }
+
   Callback& operator=(const Callback& other) {
-    invoker_ = other.invoker_ ? other.invoker_->copy(&storage_) : NULL;
+    if (this != &other) {
+      Callback old(*this);
+      reset();
+      invoker_ = other.invoker_ ? other.invoker_->copy(&storage_) : NULL;
+    }
     return *this;
   }
 
@@ -89,6 +95,7 @@ private:
   typedef AlignedStorage<32, 8> Storage;
 
   struct Invoker {
+    virtual ~Invoker() {}
     virtual R invoke(const Arg& arg) const = 0;
     virtual Invoker* copy(Storage* storage) = 0;
   };
@@ -148,6 +155,13 @@ private:
     F func;
     D data;
   };
+
+private:
+  void reset() {
+    Invoker* invoker = invoker_;
+    invoker_ = NULL;
+    if (invoker) invoker->~Invoker();
+  }
 
 private:
   Invoker* invoker_;
