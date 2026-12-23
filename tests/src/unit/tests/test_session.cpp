@@ -283,6 +283,84 @@ TEST_F(SessionUnitTest, ExecuteQueryNotConnected) {
   ASSERT_EQ(CASS_ERROR_LIB_NO_HOSTS_AVAILABLE, future->error()->code);
 }
 
+TEST_F(SessionUnitTest, LatencyAfterRetry) {
+  mockssandra::SimpleRequestHandlerBuilder builder;
+  builder.on(mockssandra::OPCODE_QUERY)
+      .system_local()
+      .system_peers()
+      .is_address("127.0.0.1")
+      .then(mockssandra::Action::Builder().wait(200).error(mockssandra::ERROR_IS_BOOTSTRAPPING, ""))
+      .empty_rows_result(1);
+  mockssandra::SimpleCluster cluster(builder.build(), 2);
+  ASSERT_EQ(cluster.start_all(), 0);
+
+  LatencyAwarePolicy::Settings settings;
+  settings.min_measured = 1;
+  settings.scale_ns = 1; // The average is about the same as the last latency
+
+  Config config;
+  config.contact_points().push_back(Address("127.0.0.1", 9042));
+  config.set_load_balancing_policy(new RoundRobinPolicy());
+  config.set_latency_aware_routing(true);
+  config.set_latency_aware_routing_settings(settings);
+  Session session;
+  connect(config, &session);
+
+  // Some of the requests are retried on 127.0.0.2, which responds immediately
+  Host::Ptr host(session.cluster()->find_host(Address("127.0.0.2", 9042)));
+  ASSERT_TRUE(host);
+  for (int i = 0; i < 4; ++i) {
+    ResponseFuture::Ptr future(session.execute(Request::ConstPtr(new QueryRequest("read", 0))));
+    ASSERT_TRUE(future->wait_for(WAIT_FOR_TIME));
+    ASSERT_FALSE(future->error());
+    EXPECT_EQ(Address("127.0.0.2", 9042), future->address());
+    EXPECT_LT(host->get_current_average().average, 100 * 1000 * 1000); // 100 ms
+  }
+  EXPECT_GE(host->get_current_average().average, 0); // It was measured
+  EXPECT_GT(host->get_current_average().num_measured, 0u);
+
+  close(&session);
+}
+
+TEST_F(SessionUnitTest, LatencyAwareRoutingOfWrites) {
+  mockssandra::SimpleRequestHandlerBuilder builder;
+  builder.on(mockssandra::OPCODE_QUERY)
+      .system_local()
+      .system_peers()
+      .is_query("write")
+      .then(mockssandra::Action::Builder()
+                .is_address("127.0.0.1")
+                .then(mockssandra::Action::Builder().wait(200).void_result())
+                .void_result())
+      .empty_rows_result(1);
+  mockssandra::SimpleCluster cluster(builder.build(), 2);
+  ASSERT_EQ(cluster.start_all(), 0);
+
+  LatencyAwarePolicy::Settings settings;
+  settings.min_measured = 1;
+  settings.update_rate_ms = 10;
+
+  Config config;
+  config.contact_points().push_back(Address("127.0.0.1", 9042));
+  config.set_load_balancing_policy(new RoundRobinPolicy());
+  config.set_latency_aware_routing(true);
+  config.set_latency_aware_routing_settings(settings);
+  Session session;
+  connect(config, &session);
+
+  int slow_count = 0;
+  for (int i = 0; i < 20; ++i) {
+    if (i == 10) test::Utils::msleep(100); // Let the policy calculate the minimum latency
+    ResponseFuture::Ptr future(session.execute(Request::ConstPtr(new QueryRequest("write", 0))));
+    ASSERT_TRUE(future->wait_for(WAIT_FOR_TIME));
+    ASSERT_FALSE(future->error());
+    if (i >= 10 && future->address() == Address("127.0.0.1", 9042)) ++slow_count;
+  }
+  EXPECT_EQ(0, slow_count);
+
+  close(&session);
+}
+
 TEST_F(SessionUnitTest, InvalidKeyspace) {
   mockssandra::SimpleRequestHandlerBuilder builder;
   builder.on(mockssandra::OPCODE_QUERY)

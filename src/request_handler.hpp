@@ -335,7 +335,7 @@ private:
   Connection* connection_;
   Timer schedule_timer_;
   int num_retries_;
-  const uint64_t start_time_ns_;
+  uint64_t start_time_ns_;
 };
 
 }}} // namespace datastax::internal::core
