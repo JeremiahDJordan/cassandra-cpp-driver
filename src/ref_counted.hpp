@@ -161,7 +161,8 @@ public:
 private:
   RefBuffer() {}
 
-  void* operator new(size_t size, size_t extra) { return Memory::malloc(size + extra); }
+  // The declaration without exceptions makes create() return NULL if the allocation fails
+  void* operator new(size_t size, size_t extra) throw() { return Memory::malloc(size + extra); }
 
   DISALLOW_COPY_AND_ASSIGN(RefBuffer);
 };

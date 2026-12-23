@@ -446,6 +446,9 @@ void PreparedNewMetadataUnitTest::execute(bool has_more_pages) {
   EXPECT_EQ("old", executions[0].result_metadata_id);
   EXPECT_EQ("new", executions[1].result_metadata_id);
   EXPECT_EQ("new", executions[2].result_metadata_id);
+  for (size_t i = 0; i < executions.size(); ++i) {
+    EXPECT_TRUE(executions[i].skip_metadata);
+  }
 }
 
 TEST_F(PreparedNewMetadataUnitTest, OnePage) { execute(false); }
