@@ -45,18 +45,14 @@ ProtocolVersion ProtocolVersion::lowest_supported() {
 }
 
 ProtocolVersion ProtocolVersion::highest_supported(bool is_dse) {
-  return ProtocolVersion(is_dse ? CASS_PROTOCOL_VERSION_DSEV2 : CASS_PROTOCOL_VERSION_V4);
+  return ProtocolVersion(is_dse ? CASS_PROTOCOL_VERSION_DSEV2 : CASS_PROTOCOL_VERSION_V5);
 }
-
-ProtocolVersion ProtocolVersion::newest_beta() { return ProtocolVersion(CASS_PROTOCOL_VERSION_V5); }
 
 int ProtocolVersion::value() const { return value_; }
 
 bool ProtocolVersion::is_valid() const {
   return *this >= lowest_supported() && *this <= highest_supported(is_dse());
 }
-
-bool ProtocolVersion::is_beta() const { return *this == newest_beta(); }
 
 bool ProtocolVersion::is_dse() const { return (value_ & DSE_PROTOCOL_VERSION_BIT) != 0; }
 
@@ -79,7 +75,8 @@ ProtocolVersion ProtocolVersion::previous() const {
     return ProtocolVersion(); // Invalid
   } else if (is_dse() && value_ <= CASS_PROTOCOL_VERSION_DSEV1) {
     // Start trying Cassandra protocol versions
-    return ProtocolVersion::highest_supported(false);
+    // Protocol v5 is only used if it was set explicitly.
+    return ProtocolVersion(CASS_PROTOCOL_VERSION_V4);
   } else {
     return ProtocolVersion(value_ - 1);
   }

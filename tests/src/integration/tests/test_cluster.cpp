@@ -95,15 +95,14 @@ CASSANDRA_INTEGRATION_TEST_F(ClusterTests, InvalidProtocolVersions) {
   { // Too high
     test::driver::Cluster cluster;
     EXPECT_EQ(CASS_ERROR_LIB_BAD_PARAMS,
-              cass_cluster_set_protocol_version(cluster.get(), CASS_PROTOCOL_VERSION_V5));
+              cass_cluster_set_protocol_version(cluster.get(), CASS_PROTOCOL_VERSION_V5 + 1));
     EXPECT_EQ(CASS_ERROR_LIB_BAD_PARAMS,
               cass_cluster_set_protocol_version(cluster.get(), CASS_PROTOCOL_VERSION_DSEV2 + 1));
   }
 
-  { // Try to set valid after setting the beta protocol version
+  { // There's no beta protocol version
     test::driver::Cluster cluster;
     EXPECT_EQ(CASS_OK, cass_cluster_set_use_beta_protocol_version(cluster.get(), cass_true));
-    EXPECT_EQ(CASS_ERROR_LIB_BAD_PARAMS,
-              cass_cluster_set_protocol_version(cluster.get(), CASS_PROTOCOL_VERSION_V4));
+    EXPECT_EQ(CASS_OK, cass_cluster_set_protocol_version(cluster.get(), CASS_PROTOCOL_VERSION_V5));
   }
 }

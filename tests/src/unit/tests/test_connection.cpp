@@ -120,6 +120,21 @@ public:
     }
   };
 
+  // Responds with a write timeout that doesn't have the number of contentions.
+  class SendCasWriteTimeout : public mockssandra::Action {
+  public:
+    virtual void on_run(mockssandra::Request* request) const {
+      String body;
+      mockssandra::encode_int32(CQL_ERROR_WRITE_TIMEOUT, &body);
+      mockssandra::encode_string("Operation timed out", &body);
+      mockssandra::encode_int16(CASS_CONSISTENCY_SERIAL, &body);
+      mockssandra::encode_int32(1, &body);
+      mockssandra::encode_int32(2, &body);
+      mockssandra::encode_string("CAS", &body);
+      request->write(mockssandra::OPCODE_ERROR, body);
+    }
+  };
+
   // Sends a partial response body and closes the connection.
   class SendPartOfResult : public mockssandra::Action {
   public:
@@ -262,6 +277,24 @@ TEST_F(ConnectionUnitTest, Auth) {
   uv_run(loop(), UV_RUN_DEFAULT);
 
   EXPECT_EQ(state.status, STATUS_SUCCESS);
+}
+
+TEST_F(ConnectionUnitTest, CasWriteTimeoutV5) {
+  mockssandra::SimpleRequestHandlerBuilder builder;
+  builder.on(mockssandra::OPCODE_QUERY).execute(new SendCasWriteTimeout());
+  mockssandra::SimpleCluster cluster(builder.build());
+  ASSERT_EQ(cluster.start_all(), 0);
+
+  State state;
+  Connector::Ptr connector(new Connector(Host::Ptr(new Host(Address("127.0.0.1", PORT))),
+                                         CASS_PROTOCOL_VERSION_V5,
+                                         bind_callback(on_connection_connected, &state)));
+  connector->connect(loop());
+
+  uv_run(loop(), UV_RUN_DEFAULT);
+
+  EXPECT_EQ(state.status, STATUS_ERROR_RESPONSE);
+  EXPECT_FALSE(state.connection->is_defunct());
 }
 
 TEST_F(ConnectionUnitTest, Ssl) {

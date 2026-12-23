@@ -484,8 +484,7 @@ void PreparedNewMetadataUnitTest::execute(bool has_more_pages) {
 
   Config config;
   config.contact_points().push_back(Address("127.0.0.1", 9042));
-  config.set_use_beta_protocol_version(true);
-  config.set_protocol_version(ProtocolVersion::newest_beta());
+  config.set_protocol_version(ProtocolVersion(CASS_PROTOCOL_VERSION_V5));
 
   Session session;
   connect(config, &session);

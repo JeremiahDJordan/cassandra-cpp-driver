@@ -33,10 +33,7 @@ TEST_F(ProtocolVersionUnitTest, LowestSupported) {
 
 TEST_F(ProtocolVersionUnitTest, HighestSupported) {
   EXPECT_EQ(ProtocolVersion(CASS_PROTOCOL_VERSION_DSEV2), ProtocolVersion::highest_supported());
-}
-
-TEST_F(ProtocolVersionUnitTest, NewestBeta) {
-  EXPECT_EQ(ProtocolVersion(CASS_PROTOCOL_VERSION_V5), ProtocolVersion::newest_beta());
+  EXPECT_EQ(ProtocolVersion(CASS_PROTOCOL_VERSION_V5), ProtocolVersion::highest_supported(false));
 }
 
 TEST_F(ProtocolVersionUnitTest, IsValid) {
@@ -70,9 +67,9 @@ TEST_F(ProtocolVersionUnitTest, IsValid) {
     EXPECT_TRUE(v4.is_valid());
   }
 
-  { // Invalid (Cassandra beta version)
+  { // Valid
     ProtocolVersion v5(CASS_PROTOCOL_VERSION_V5);
-    EXPECT_FALSE(v5.is_valid());
+    EXPECT_TRUE(v5.is_valid());
   }
 
   { // Valid
@@ -83,23 +80,6 @@ TEST_F(ProtocolVersionUnitTest, IsValid) {
   { // Valid (Latest DSE protocol version)
     ProtocolVersion vDSE2(CASS_PROTOCOL_VERSION_DSEV2);
     EXPECT_TRUE(vDSE2.is_valid());
-  }
-}
-
-TEST_F(ProtocolVersionUnitTest, IsBeta) {
-  { // Not valid beta
-    ProtocolVersion invalid;
-    EXPECT_FALSE(invalid.is_beta());
-  }
-
-  { // Invalid beta (Latest DSE protocol version)
-    ProtocolVersion vDSE2(CASS_PROTOCOL_VERSION_DSEV2);
-    EXPECT_FALSE(vDSE2.is_beta());
-  }
-
-  { // Valid beta
-    ProtocolVersion v5(CASS_PROTOCOL_VERSION_V5);
-    EXPECT_TRUE(v5.is_beta());
   }
 }
 
@@ -184,4 +164,9 @@ TEST_F(ProtocolVersionUnitTest, SupportsResultMetadataId) {
       EXPECT_FALSE(version.supports_result_metadata_id());
     }
   }
+}
+
+TEST_F(ProtocolVersionUnitTest, PreviousOfV5) {
+  EXPECT_EQ(ProtocolVersion(CASS_PROTOCOL_VERSION_V5).previous(),
+            ProtocolVersion(CASS_PROTOCOL_VERSION_V4));
 }

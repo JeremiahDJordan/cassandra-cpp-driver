@@ -400,7 +400,7 @@ TEST_F(ClientInsightsUnitTest, StartupData) {
     ASSERT_TRUE(configuration.HasMember("protocolVersion"));
     ASSERT_EQ(config_.protocol_version().value(), configuration["protocolVersion"].GetInt());
     ASSERT_TRUE(configuration.HasMember("useBetaProtocol"));
-    ASSERT_EQ(config_.use_beta_protocol_version(), configuration["useBetaProtocol"].GetBool());
+    ASSERT_FALSE(configuration["useBetaProtocol"].GetBool());
     ASSERT_TRUE(configuration.HasMember("threadCountIo"));
     ASSERT_EQ(config_.thread_count_io(), configuration["threadCountIo"].GetUint());
     ASSERT_TRUE(configuration.HasMember("queueSizeIo"));

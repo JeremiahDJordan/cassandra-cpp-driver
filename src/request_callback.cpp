@@ -71,10 +71,6 @@ int32_t RequestCallback::encode(BufferVec* bufs) {
   int flags = req->flags();
   int32_t length = 0;
 
-  if (version.is_beta()) {
-    flags |= CASS_FLAG_BETA;
-  }
-
   if (version >= CASS_PROTOCOL_VERSION_V4 && req->has_custom_payload()) {
     flags |= CASS_FLAG_CUSTOM_PAYLOAD;
     length += req->encode_custom_payload(bufs);
