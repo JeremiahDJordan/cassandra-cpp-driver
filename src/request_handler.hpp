@@ -32,10 +32,10 @@
 #include "result_response.hpp"
 #include "retry_policy.hpp"
 #include "scoped_ptr.hpp"
-#include "small_vector.hpp"
 #include "speculative_execution.hpp"
 #include "string.hpp"
 #include "timestamp_generator.hpp"
+#include "vector.hpp"
 
 #include <uv.h>
 
@@ -69,7 +69,7 @@ struct RequestTry {
   uint64_t latency;
 };
 
-typedef SmallVector<RequestTry, 2> RequestTryVec;
+typedef Vector<RequestTry> RequestTryVec;
 
 class ResponseFuture : public Future {
 public:
