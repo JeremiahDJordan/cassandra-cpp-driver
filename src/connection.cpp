@@ -78,13 +78,19 @@ class NopConnectionListener : public ConnectionListener {
 static NopConnectionListener nop_listener__;
 
 void ConnectionHandler::alloc_buffer(size_t suggested_size, uv_buf_t* buf) {
-  // Read large remaining bodies directly into the response buffer.
+  // Read the rest of a large body, or of a segment, directly into its buffer.
   char* pos = NULL;
-  size_t remaining = connection_->response_->remaining_body(&pos);
+  size_t remaining = connection_->remaining_read(&pos);
   is_reading_body_ = remaining >= suggested_size;
   if (is_reading_body_) {
     *buf = uv_buf_init(
         pos, static_cast<unsigned int>(std::min<size_t>(remaining, MAX_BODY_READ_SIZE)));
+    return;
+  }
+
+  used_buffers_ = connection_->used_segment_buffers_;
+  if (used_buffers_) {
+    used_buffers_->alloc_buffer(suggested_size, buf);
   } else {
     SocketHandler::alloc_buffer(suggested_size, buf);
   }
@@ -92,7 +98,13 @@ void ConnectionHandler::alloc_buffer(size_t suggested_size, uv_buf_t* buf) {
 
 void ConnectionHandler::on_read(Socket* socket, ssize_t nread, const uv_buf_t* buf) {
   if (nread > 0) connection_->on_read(buf->base, nread);
-  if (!is_reading_body_) free_buffer(buf);
+  if (is_reading_body_) return;
+
+  if (used_buffers_) {
+    used_buffers_->free_buffer(buf);
+  } else {
+    free_buffer(buf);
+  }
 }
 
 void ConnectionHandler::on_write(Socket* socket, int status, SocketRequest* request) {
@@ -128,6 +140,8 @@ Connection::Connection(const Socket::Ptr& socket, const Host::Ptr& host,
     , host_(host)
     , inflight_request_count_(0)
     , response_(new ResponseMessage())
+    , segment_buffers_(CASS_SEGMENT_BUFFER_SIZE)
+    , used_segment_buffers_(NULL)
     , listener_(&nop_listener__)
     , protocol_version_(protocol_version)
     , idle_timeout_secs_(idle_timeout_secs)
@@ -186,6 +200,14 @@ void Connection::defunct() { socket_->defunct(); }
 
 void Connection::set_listener(ConnectionListener* listener) {
   listener_ = listener ? listener : &nop_listener__;
+}
+
+void Connection::start_segments(ReadBufferCache* buffers) {
+  if (segment_reader_) return;
+  used_segment_buffers_ = buffers ? buffers : &segment_buffers_;
+  segment_reader_.reset(new SegmentReader(this, used_segment_buffers_));
+  response_.reset(new ResponseMessage(true));
+  socket_->start_segments();
 }
 
 void Connection::start_heartbeats() {
@@ -249,13 +271,79 @@ void Connection::on_write(int status, RequestCallback* request) {
 void Connection::on_read(const char* buf, size_t size) {
   listener_->on_read();
 
-  const char* pos = buf;
-  size_t remaining = size;
-
   // A successful read means the connection is still responsive
   restart_terminate_timer();
 
-  while (remaining != 0 && !socket_->is_closing()) {
+  size_t consumed = segment_reader_ ? 0 : decode_messages(buf, size);
+
+  if (segment_reader_ && !socket_->is_closing() && consumed < size &&
+      !segment_reader_->read(buf + consumed, size - consumed) && !socket_->is_closing()) {
+    LOG_ERROR("Error reading a segment on host %s", host_->address_string().c_str());
+    defunct();
+  }
+}
+
+size_t Connection::remaining_read(char** pos) const {
+  return segment_reader_ ? segment_reader_->remaining(pos) : response_->remaining_body(pos);
+}
+
+char* Connection::split_payload(size_t size, bool* is_last) {
+  char* pos = NULL;
+  size_t remaining = response_->remaining_body(&pos);
+  *is_last = remaining == size;
+  return remaining >= size ? pos : NULL;
+}
+
+// Checks the lengths of all messages before memory is allocated for them.
+static bool has_complete_messages(const char* payload, size_t size) {
+  while (size > 0) {
+    if (size < CASS_HEADER_SIZE_V3) return false;
+    int32_t length = 0;
+    internal::decode_int32(payload + CASS_HEADER_SIZE_V3 - sizeof(int32_t), length);
+    if (length < 0 || static_cast<size_t>(length) > size - CASS_HEADER_SIZE_V3) return false;
+    payload += CASS_HEADER_SIZE_V3 + length;
+    size -= CASS_HEADER_SIZE_V3 + length;
+  }
+  return true;
+}
+
+bool Connection::on_payload(const char* payload, size_t size, bool is_self_contained) {
+  if (is_self_contained) {
+    if (response_->is_started()) {
+      LOG_ERROR("Received a self-contained segment within a split message");
+      return false;
+    }
+    if (!has_complete_messages(payload, size)) {
+      LOG_ERROR("Received an incomplete message in a self-contained segment");
+      return false;
+    }
+  } else {
+    // The size of the message isn't known before its header is complete.
+    const size_t header_size = std::min(size, response_->remaining_header());
+    decode_messages(payload, header_size);
+    if (socket_->is_closing()) return false;
+    payload += header_size;
+    size -= header_size;
+
+    char* pos = NULL;
+    if (size > response_->remaining_body(&pos)) {
+      LOG_ERROR("Received more data than the split message has");
+      return false;
+    }
+  }
+
+  decode_messages(payload, size);
+  return !socket_->is_closing();
+}
+
+size_t Connection::decode_messages(const char* buf, size_t size) {
+  const char* pos = buf;
+  size_t remaining = size;
+
+  // Stop if the response of the handshake started segments.
+  const bool uses_segments = is_using_segments();
+
+  while (remaining != 0 && !socket_->is_closing() && uses_segments == is_using_segments()) {
     ssize_t consumed = response_->decode(pos, remaining);
     if (consumed <= 0) {
       LOG_ERROR("Error decoding/consuming message");
@@ -266,7 +354,7 @@ void Connection::on_read(const char* buf, size_t size) {
 
     if (response_->is_body_ready()) {
       ScopedPtr<ResponseMessage> response(response_.release());
-      response_.reset(new ResponseMessage());
+      response_.reset(new ResponseMessage(uses_segments));
 
       LOG_TRACE("Consumed message type %s with stream %d, input %u, remaining %u on host %s",
                 opcode_to_string(response->opcode()).c_str(), static_cast<int>(response->stream()),
@@ -320,11 +408,14 @@ void Connection::on_read(const char* buf, size_t size) {
     }
     remaining -= consumed;
   }
+
+  return size - remaining;
 }
 
 void Connection::on_close() {
   heartbeat_timer_.stop();
   terminate_timer_.stop();
+  if (segment_reader_) segment_reader_->free_buffer();
   while (!pending_reads_.is_empty()) {
     pending_reads_.pop_front()->on_close();
   }

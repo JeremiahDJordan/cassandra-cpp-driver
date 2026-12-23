@@ -232,6 +232,7 @@ public:
    */
   void clear() {
     buffers_.clear();
+    message_sizes_.clear();
     requests_.clear();
     is_flushed_ = false;
   }
@@ -258,6 +259,8 @@ protected:
   static void on_write(uv_write_t* req, int status);
   void handle_write(uv_write_t* req, int status);
 
+  void maybe_encode_segments();
+
   typedef Vector<SocketRequest*> RequestVec;
 
   Socket* socket_;
@@ -266,6 +269,7 @@ protected:
   // Socket's handler generation when this write was created, to avoid reuse under a new handler.
   size_t handler_generation_;
   BufferVec buffers_;
+  Vector<size_t> message_sizes_; // Only used for segments
   RequestVec requests_;
 };
 
@@ -331,6 +335,12 @@ public:
   size_t flush();
 
   /**
+   * Write all following requests in segments (protocol v5). There must be no requests that haven't
+   * been flushed.
+   */
+  void start_segments() { uses_segments_ = true; }
+
+  /**
    * Determine if the socket is closing.
    *
    * @return Returns true if closing.
@@ -382,6 +392,7 @@ private:
   SocketWriteBase::List pending_writes_;
   SocketWriteVec free_writes_;
 
+  bool uses_segments_;
   bool is_defunct_;
   size_t max_reusable_write_objects_;
 

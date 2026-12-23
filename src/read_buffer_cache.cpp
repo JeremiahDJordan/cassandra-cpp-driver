@@ -21,7 +21,6 @@
 #include "memory.hpp"
 
 #define MAX_BUFFER_REUSE_NO 8
-#define BUFFER_REUSE_SIZE 64 * 1024
 
 using namespace datastax::internal;
 using namespace datastax::internal::core;
@@ -33,13 +32,13 @@ ReadBufferCache::~ReadBufferCache() {
 }
 
 void ReadBufferCache::alloc_buffer(size_t suggested_size, uv_buf_t* buf) {
-  if (suggested_size <= BUFFER_REUSE_SIZE) {
+  if (suggested_size <= buffer_size_) {
     if (!buffers_.empty()) {
       *buf = buffers_.back();
       buffers_.pop_back();
     } else {
-      *buf = uv_buf_init(reinterpret_cast<char*>(Memory::malloc(BUFFER_REUSE_SIZE)),
-                         BUFFER_REUSE_SIZE);
+      *buf = uv_buf_init(reinterpret_cast<char*>(Memory::malloc(buffer_size_)),
+                         buffer_size_);
     }
   } else {
     *buf = uv_buf_init(reinterpret_cast<char*>(Memory::malloc(suggested_size)), suggested_size);
@@ -47,7 +46,7 @@ void ReadBufferCache::alloc_buffer(size_t suggested_size, uv_buf_t* buf) {
 }
 
 void ReadBufferCache::free_buffer(const uv_buf_t* buf) {
-  if (buf->base != NULL && buf->len == BUFFER_REUSE_SIZE &&
+  if (buf->base != NULL && buf->len == buffer_size_ &&
       buffers_.size() < MAX_BUFFER_REUSE_NO) {
     buffers_.push_back(*buf);
     return;

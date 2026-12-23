@@ -18,6 +18,7 @@
 
 #include "mockssandra.hpp"
 
+#include "segment.hpp"
 #include <assert.h>
 #include <stdio.h>
 
@@ -1459,7 +1460,11 @@ Request::Request(int8_t version, int8_t flags, int16_t stream, int8_t opcode, co
 void Request::write(int8_t opcode, const String& body) { write(stream_, opcode, body); }
 
 void Request::write(int16_t stream, int8_t opcode, const String& body) {
-  client_->write(encode_header(version_, flags_, stream, opcode, body.size()) + body);
+  client_->write_message(encode_header(version_, flags_, stream, opcode, body.size()) + body);
+  if (version_ == 5 && opcode_ == OPCODE_STARTUP &&
+      (opcode == OPCODE_READY || opcode == OPCODE_AUTHENTICATE)) {
+    client_->start_segments();
+  }
 }
 
 void Request::error(int32_t code, const String& message) {
@@ -2097,7 +2102,59 @@ void ProtocolHandler::decode_body(ClientConnection* client, const char* body, in
   request_handler_->run(request.get());
 }
 
-void ClientConnection::on_read(const char* data, size_t len) { handler_.decode(this, data, len); }
+void ClientConnection::on_read(const char* data, size_t len) {
+  if (!uses_segments_) {
+    handler_.decode(this, data, len);
+    return;
+  }
+
+  segment_buffer_.append(data, len);
+  while (segment_buffer_.size() >= CASS_SEGMENT_HEADER_SIZE) {
+    const uint8_t* header = reinterpret_cast<const uint8_t*>(segment_buffer_.data());
+    size_t size = (header[0] | header[1] << 8 | header[2] << 16) & 0x1FFFF;
+    uint32_t header_crc = header[3] | header[4] << 8 | header[5] << 16;
+    if (datastax::internal::core::segment_crc24(segment_buffer_.data(), 3) != header_crc) {
+      close();
+      return;
+    }
+    const size_t segment_size = CASS_SEGMENT_HEADER_SIZE + size + CASS_SEGMENT_TRAILER_SIZE;
+    if (segment_buffer_.size() < segment_size) return;
+
+    String payload(segment_buffer_.substr(CASS_SEGMENT_HEADER_SIZE, size));
+    const uint8_t* trailer = header + CASS_SEGMENT_HEADER_SIZE + size;
+    uint32_t payload_crc = trailer[0] | trailer[1] << 8 | trailer[2] << 16 |
+                           static_cast<uint32_t>(trailer[3]) << 24;
+    if (datastax::internal::core::segment_crc32(payload.data(), size) != payload_crc) {
+      close();
+      return;
+    }
+    segment_buffer_.erase(0, segment_size);
+    handler_.decode(this, payload.data(), size);
+  }
+}
+
+void ClientConnection::write_message(const String& message) {
+  if (!uses_segments_) {
+    write(message);
+    return;
+  }
+
+  String output;
+  const bool is_split = message.size() > CASS_SEGMENT_MAX_PAYLOAD_SIZE;
+  for (size_t offset = 0; offset < message.size(); offset += CASS_SEGMENT_MAX_PAYLOAD_SIZE) {
+    String payload(message.substr(offset, CASS_SEGMENT_MAX_PAYLOAD_SIZE));
+    uint32_t header = payload.size() | (is_split ? 0 : 1 << 17);
+    String encoded;
+    for (int i = 0; i < 3; ++i) encoded.push_back(static_cast<char>(header >> (8 * i)));
+    uint32_t header_crc = datastax::internal::core::segment_crc24(encoded.data(), 3);
+    for (int i = 0; i < 3; ++i) encoded.push_back(static_cast<char>(header_crc >> (8 * i)));
+    encoded.append(payload);
+    uint32_t crc = datastax::internal::core::segment_crc32(payload.data(), payload.size());
+    for (int i = 0; i < 4; ++i) encoded.push_back(static_cast<char>(crc >> (8 * i)));
+    output.append(encoded);
+  }
+  write(output);
+}
 
 Event::Event(const String& event_body)
     : event_body_(event_body) {}
@@ -2108,7 +2165,7 @@ void Event::run(internal::ServerConnection* server_connection) {
        it != end; ++it) {
     ClientConnection* client = static_cast<ClientConnection*>(*it);
     if (client->is_registered_for_events() && client->protocol_version() > 0) {
-      client->write(
+      client->write_message(
           encode_header(client->protocol_version(), 0, -1, OPCODE_EVENT, event_body_.size()) +
           event_body_);
     }

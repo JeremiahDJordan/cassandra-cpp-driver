@@ -25,6 +25,7 @@
 #include "event_loop.hpp"
 #include "request_callback.hpp"
 #include "result_response.hpp"
+#include "segment.hpp"
 #include "ssl.hpp"
 
 #ifdef WIN32
@@ -148,6 +149,96 @@ public:
       request->client()->write(data);
       request->close();
     }
+  };
+
+  // Responds with segments that Cassandra doesn't send, most of them invalid (protocol v5).
+  class SendSegments : public mockssandra::Action {
+  public:
+    enum Type {
+      INVALID_HEADER_CHECKSUM,
+      INVALID_PAYLOAD_CHECKSUM,
+      INCOMPLETE_MESSAGE,
+      SELF_CONTAINED_WITHIN_SPLIT_MESSAGE,
+      MORE_THAN_THE_SPLIT_MESSAGE,
+      INVALID_CHECKSUM_WITHIN_SPLIT_MESSAGE,
+      INVALID_LENGTH_AFTER_A_MESSAGE,
+      INVALID_VERSION,
+      INVALID_VERSION_OF_SPLIT_MESSAGE,
+      LAST_INVALID = INVALID_VERSION_OF_SPLIT_MESSAGE,
+      SPLIT_HEADER
+    };
+
+    SendSegments(Type type)
+        : type_(type) {}
+
+    virtual void on_run(mockssandra::Request* request) const {
+      String header("\x85\0", 2); // Version and flags
+      header.push_back(static_cast<char>(request->stream() >> 8));
+      header.push_back(static_cast<char>(request->stream()));
+      header.push_back(static_cast<char>(CQL_OPCODE_RESULT));
+      const String small(header + String("\0\0\0\4\0\0\0\1", 8));    // Void
+      const String large(header + String("\0\4\0\0\0\0\0\1", 8));    // 256 KB
+      const String part(CASS_SEGMENT_MAX_PAYLOAD_SIZE, 0);
+      const String first(large + part.substr(large.size()));
+
+      String data;
+      switch (type_) {
+        case INVALID_HEADER_CHECKSUM:
+          data = segment(small, true);
+          data[4] ^= 1;
+          break;
+        case INVALID_PAYLOAD_CHECKSUM:
+          data = segment(small, true);
+          data[data.size() - 1] ^= 1;
+          break;
+        case INCOMPLETE_MESSAGE:
+          data = segment(small.substr(0, small.size() - 1), true);
+          break;
+        case SELF_CONTAINED_WITHIN_SPLIT_MESSAGE:
+          data = segment(first, false) + segment(small, true);
+          break;
+        case MORE_THAN_THE_SPLIT_MESSAGE:
+          data = segment(first, false) + segment(part, false) + segment(part, false);
+          break;
+        case INVALID_CHECKSUM_WITHIN_SPLIT_MESSAGE:
+          data = segment(first, false) + segment(part, false);
+          data[data.size() - 1] ^= 1;
+          break;
+        case INVALID_LENGTH_AFTER_A_MESSAGE:
+          data = segment(small + large, true);
+          break;
+        case INVALID_VERSION:
+          data = segment("\x84" + small.substr(1), true);
+          break;
+        case INVALID_VERSION_OF_SPLIT_MESSAGE:
+          data = segment("\x84" + first.substr(1), false) + segment(part, false) +
+                 segment(part.substr(0, large.size() + 256 * 1024 - 4 - 2 * part.size()), false);
+          break;
+        case SPLIT_HEADER:
+          data = segment(small.substr(0, 5), false) + segment(small.substr(5), false);
+          break;
+      }
+      request->client()->write(data);
+    }
+
+  private:
+    static String segment(const String& payload, bool is_self_contained) {
+      String result;
+      append(payload.size() | (is_self_contained ? 1 << 17 : 0), 3, &result);
+      append(segment_crc24(result.data(), 3), 3, &result);
+      result.append(payload);
+      append(segment_crc32(payload.data(), payload.size()), 4, &result);
+      return result;
+    }
+
+    static void append(uint32_t value, int size, String* output) {
+      for (int i = 0; i < size; ++i) {
+        output->push_back(static_cast<char>(value >> (8 * i)));
+      }
+    }
+
+  private:
+    const Type type_;
   };
 
   class ResultCallback : public SimpleRequestCallback {
@@ -328,6 +419,98 @@ TEST_F(ConnectionUnitTest, LargeResponses) {
   uv_run(loop(), UV_RUN_DEFAULT);
 
   EXPECT_EQ(remaining, 0);
+}
+
+TEST_F(ConnectionUnitTest, LargeResponsesV5) {
+  mockssandra::SimpleRequestHandlerBuilder builder;
+  builder.on(mockssandra::OPCODE_QUERY).execute(new SendResult());
+  mockssandra::SimpleCluster cluster(builder.build());
+  ASSERT_EQ(cluster.start_all(), 0);
+
+  int remaining = -1;
+  Connector::Ptr connector(new Connector(Host::Ptr(new Host(Address("127.0.0.1", PORT))),
+                                         CASS_PROTOCOL_VERSION_V5,
+                                         bind_callback(on_connected_request_results, &remaining)));
+  connector->connect(loop());
+
+  uv_run(loop(), UV_RUN_DEFAULT);
+
+  EXPECT_EQ(remaining, 0);
+}
+
+TEST_F(ConnectionUnitTest, SslLargeResponsesV5) {
+  mockssandra::SimpleRequestHandlerBuilder builder;
+  builder.on(mockssandra::OPCODE_QUERY).execute(new SendResult());
+  mockssandra::SimpleCluster cluster(builder.build());
+  ConnectionSettings settings(use_ssl(&cluster));
+  ASSERT_EQ(cluster.start_all(), 0);
+
+  int remaining = -1;
+  Connector::Ptr connector(new Connector(Host::Ptr(new Host(Address("127.0.0.1", PORT))),
+                                         CASS_PROTOCOL_VERSION_V5,
+                                         bind_callback(on_connected_request_results, &remaining)));
+  connector->with_settings(settings)->connect(loop());
+
+  uv_run(loop(), UV_RUN_DEFAULT);
+
+  EXPECT_EQ(remaining, 0);
+}
+
+TEST_F(ConnectionUnitTest, AuthV5) {
+  mockssandra::SimpleCluster cluster(auth());
+  ASSERT_EQ(cluster.start_all(), 0);
+
+  State state;
+  Connector::Ptr connector(new Connector(Host::Ptr(new Host(Address("127.0.0.1", PORT))),
+                                         CASS_PROTOCOL_VERSION_V5,
+                                         bind_callback(on_connection_connected, &state)));
+
+  ConnectionSettings settings;
+  settings.auth_provider.reset(new PlainTextAuthProvider("cassandra", "cassandra"));
+  connector->with_settings(settings)->connect(loop());
+
+  uv_run(loop(), UV_RUN_DEFAULT);
+
+  EXPECT_EQ(state.status, STATUS_SUCCESS);
+}
+
+TEST_F(ConnectionUnitTest, InvalidSegments) {
+  for (int type = SendSegments::INVALID_HEADER_CHECKSUM; type <= SendSegments::LAST_INVALID;
+       ++type) {
+    mockssandra::SimpleRequestHandlerBuilder builder;
+    builder.on(mockssandra::OPCODE_QUERY)
+        .execute(new SendSegments(static_cast<SendSegments::Type>(type)));
+    mockssandra::SimpleCluster cluster(builder.build());
+    ASSERT_EQ(cluster.start_all(), 0);
+
+    State state;
+    Connector::Ptr connector(new Connector(Host::Ptr(new Host(Address("127.0.0.1", PORT))),
+                                           CASS_PROTOCOL_VERSION_V5,
+                                           bind_callback(on_connection_connected, &state)));
+    connector->connect(loop());
+
+    uv_run(loop(), UV_RUN_DEFAULT);
+
+    EXPECT_EQ(state.status, STATUS_ERROR) << "Type " << type;
+    EXPECT_TRUE(state.connection->is_defunct()) << "Type " << type;
+  }
+}
+
+TEST_F(ConnectionUnitTest, SplitHeader) {
+  mockssandra::SimpleRequestHandlerBuilder builder;
+  builder.on(mockssandra::OPCODE_QUERY).execute(new SendSegments(SendSegments::SPLIT_HEADER));
+  mockssandra::SimpleCluster cluster(builder.build());
+  ASSERT_EQ(cluster.start_all(), 0);
+
+  State state;
+  Connector::Ptr connector(new Connector(Host::Ptr(new Host(Address("127.0.0.1", PORT))),
+                                         CASS_PROTOCOL_VERSION_V5,
+                                         bind_callback(on_connection_connected, &state)));
+  connector->connect(loop());
+
+  uv_run(loop(), UV_RUN_DEFAULT);
+
+  EXPECT_EQ(state.status, STATUS_SUCCESS);
 }
 
 TEST_F(ConnectionUnitTest, SslLargeResponses) {

@@ -1011,9 +1011,14 @@ public:
       , handler_(request_handler)
       , cluster_(cluster)
       , protocol_version_(-1)
-      , is_registered_for_events_(false) {}
+      , is_registered_for_events_(false)
+      , uses_segments_(false) {}
 
   virtual void on_read(const char* data, size_t len);
+
+  // Write a message, in segments if the handshake is done and the client uses protocol v5.
+  void write_message(const String& message);
+  void start_segments() { uses_segments_ = true; }
 
   const Cluster* cluster() const { return cluster_; }
 
@@ -1034,6 +1039,8 @@ private:
   const Cluster* cluster_;
   int protocol_version_;
   bool is_registered_for_events_;
+  bool uses_segments_;
+  String segment_buffer_;
   Options options_;
 };
 

@@ -18,6 +18,7 @@
 
 #include "event_response.hpp"
 #include "request_callback.hpp"
+#include "segment.hpp"
 #include "socket.hpp"
 #include "stream_manager.hpp"
 
@@ -38,7 +39,8 @@ public:
   ConnectionHandler(Connection* connection, ReadBufferCache* read_buffers = NULL)
       : SocketHandler(read_buffers)
       , connection_(connection)
-      , is_reading_body_(false) {}
+      , is_reading_body_(false)
+      , used_buffers_(NULL) {}
 
   virtual void alloc_buffer(size_t suggested_size, uv_buf_t* buf);
   virtual void on_read(Socket* socket, ssize_t nread, const uv_buf_t* buf);
@@ -48,6 +50,7 @@ public:
 private:
   Connection* connection_;
   bool is_reading_body_;
+  ReadBufferCache* used_buffers_; // The cache of the current read buffer
 };
 
 /**
@@ -124,7 +127,9 @@ private:
  *
  * @see Connector
  */
-class Connection : public RefCounted<Connection> {
+class Connection
+    : public RefCounted<Connection>
+    , private SegmentHandler {
   friend class ConnectionConnector;
   friend class ConnectionHandler;
   friend class SslConnectionHandler;
@@ -195,6 +200,14 @@ public:
   void defunct();
 
   /**
+   * Read and write segments from now on (protocol v5).
+   *
+   * @param buffers A cache for buffers that fit a segment. If it's NULL, the connection uses a
+   * cache of its own.
+   */
+  void start_segments(ReadBufferCache* buffers = NULL);
+
+  /**
    * Set the listener that will handle events for the connection.
    *
    * @param listener The connection listener.
@@ -226,6 +239,15 @@ private:
   void on_read(const char* buf, size_t size);
   void on_close();
 
+  bool is_using_segments() const { return segment_reader_; }
+  size_t decode_messages(const char* buf, size_t size);
+  size_t remaining_read(char** pos) const;
+
+  // Segment handler methods
+
+  virtual char* split_payload(size_t size, bool* is_last);
+  virtual bool on_payload(const char* payload, size_t size, bool is_self_contained);
+
 private:
   void restart_heartbeat_timer();
   void on_heartbeat(Timer* timer);
@@ -241,6 +263,9 @@ private:
 
   List<SocketRequest> pending_reads_;
   ScopedPtr<ResponseMessage> response_;
+  ReadBufferCache segment_buffers_;
+  ReadBufferCache* used_segment_buffers_; // NULL without segments
+  ScopedPtr<SegmentReader> segment_reader_;
 
   ConnectionListener* listener_;
 
