@@ -342,6 +342,27 @@ TEST(TokenMapUnitTest, UpdateHost) {
   test_update_host.verify("ks", 4);
 }
 
+TEST(TokenMapUnitTest, UpdateHostRack) {
+  TokenMap::Ptr token_map(TokenMap::from_partitioner(Murmur3Partitioner::name()));
+
+  ReplicationMap replication;
+  replication["dc"] = "2";
+  add_keyspace_network_topology("ks", replication, token_map.get());
+
+  token_map->add_host(create_host("1.0.0.1", single_token(CASS_INT64_MIN / 2), "", "rack1", "dc"));
+  token_map->add_host(create_host("1.0.0.2", single_token(CASS_INT64_MIN / 4), "", "rack1", "dc"));
+  token_map->add_host(create_host("1.0.0.3", single_token(0), "", "rack1", "dc"));
+  token_map->build();
+
+  // The same host in another rack
+  token_map->update_host_and_build(create_host("1.0.0.3", single_token(0), "", "rack2", "dc"));
+
+  const CopyOnWriteHostVec& replicas = token_map->get_replicas("ks", "abc");
+  ASSERT_TRUE(replicas && replicas->size() == 2);
+  EXPECT_EQ((*replicas)[0]->address(), Address("1.0.0.1", 9042));
+  EXPECT_EQ((*replicas)[1]->address(), Address("1.0.0.3", 9042));
+}
+
 /**
  * Add/Remove hosts from a token map (using Murmur3 tokens)
  *
