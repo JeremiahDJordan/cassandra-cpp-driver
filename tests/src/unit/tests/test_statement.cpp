@@ -62,6 +62,24 @@ public:
     ASSERT_TRUE(output->is_valid_and_resolved());
   }
 
+  static String encode(int32_t page_size, const String& paging_state = "") {
+    SharedRefPtr<QueryRequest> request(new QueryRequest("SELECT * FROM does_not_matter"));
+    request->set_page_size(page_size);
+    request->set_paging_state(paging_state);
+    request->set_serial_consistency(CASS_CONSISTENCY_SERIAL);
+    request->set_timestamp(1234567890123456789LL);
+    RequestCallback::Ptr callback(new ChainedRequestCallback("", Request::ConstPtr(request)));
+
+    BufferVec bufs;
+    int32_t length = callback->request()->encode(ProtocolVersion(4), callback.get(), &bufs);
+    String result;
+    for (BufferVec::const_iterator it = bufs.begin(), end = bufs.end(); it != end; ++it) {
+      result.append(it->data(), it->size());
+    }
+    EXPECT_EQ(static_cast<size_t>(length), result.size());
+    return result;
+  }
+
   Session session;
 };
 
@@ -167,4 +185,14 @@ TEST_F(StatementUnitTest, ErrorParametersUnset) {
 
   ASSERT_TRUE(future->error());
   EXPECT_EQ(future->error()->code, CASS_ERROR_LIB_PARAMETER_UNSET);
+}
+
+TEST_F(StatementUnitTest, PagingSizeZero) {
+  EXPECT_EQ(encode(-1), encode(0)); // Paging is disabled
+
+  // Large enough to force a heap-allocated Buffer
+  const String paging_state(20, 's');
+  EXPECT_EQ(encode(-1, paging_state), encode(0, paging_state));
+
+  EXPECT_EQ(encode(-1).size() + sizeof(int32_t), encode(1).size());
 }

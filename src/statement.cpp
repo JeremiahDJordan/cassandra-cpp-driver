@@ -494,7 +494,7 @@ int32_t Statement::encode_end(ProtocolVersion version, RequestCallback* callback
     Buffer& buf = bufs->back();
     size_t pos = 0;
 
-    if (page_size() >= 0) {
+    if (page_size() > 0) {
       pos = buf.encode_int32(pos, page_size());
     }
 
