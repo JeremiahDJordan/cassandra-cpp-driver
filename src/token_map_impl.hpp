@@ -156,7 +156,7 @@ inline std::ostream& operator<<(std::ostream& os, const RandomPartitioner::Token
 inline std::ostream& operator<<(std::ostream& os, const ByteOrderedPartitioner::Token& token) {
   for (ByteOrderedPartitioner::Token::const_iterator it = token.begin(), end = token.end();
        it != end; ++it) {
-    os << std::hex << *it;
+    os << std::hex << std::setfill('0') << std::setw(2) << static_cast<int>(*it);
   }
   return os;
 }
@@ -747,7 +747,7 @@ const CopyOnWriteHostVec& TokenMapImpl<Partitioner>::get_replicas(const String& 
     Token token = Partitioner::hash(routing_key);
     const TokenReplicasVec& replicas = ks_it->second;
     typename TokenReplicasVec::const_iterator replicas_it =
-        std::upper_bound(replicas.begin(), replicas.end(), TokenReplicas(token, no_replicas_dummy_),
+        std::lower_bound(replicas.begin(), replicas.end(), TokenReplicas(token, no_replicas_dummy_),
                          TokenReplicasCompare());
     if (replicas_it != replicas.end()) {
       return replicas_it->second;

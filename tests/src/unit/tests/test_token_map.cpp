@@ -55,7 +55,7 @@ struct TestTokenMap {
   }
 
   const Host::Ptr& get_replica(const String& key) {
-    typename TokenHostMap::const_iterator i = tokens.upper_bound(Partitioner::hash(key));
+    typename TokenHostMap::const_iterator i = tokens.lower_bound(Partitioner::hash(key));
     if (i != tokens.end()) {
       return i->second;
     } else {
@@ -236,6 +236,24 @@ TEST(TokenMapUnitTest, ByteOrdered) {
   test_byte_ordered.verify();
 }
 
+TEST(TokenMapUnitTest, ByteOrderedHexTokens) {
+  TokenMap::Ptr token_map(TokenMap::from_partitioner(ByteOrderedPartitioner::name()));
+  add_keyspace_simple("ks", 1, token_map.get());
+
+  // The tokens "g" and "\xff" as in the "tokens" column of "system.local" and "system.peers"
+  token_map->add_host(create_host("1.0.0.1", TokenVec(1, "67")));
+  token_map->add_host(create_host("1.0.0.2", TokenVec(1, "ff")));
+  token_map->build();
+
+  const char* keys[] = { "a", "h", "zz" };
+  const char* addresses[] = { "1.0.0.1", "1.0.0.2", "1.0.0.2" };
+  for (int i = 0; i < 3; ++i) {
+    const CopyOnWriteHostVec& replicas = token_map->get_replicas("ks", keys[i]);
+    ASSERT_TRUE(replicas && replicas->size() == 1);
+    EXPECT_EQ((*replicas)[0]->address(), Address(addresses[i], 9042));
+  }
+}
+
 TEST(TokenMapUnitTest, RemoveHost) {
   TestTokenMap<Murmur3Partitioner> test_remove_host;
 
@@ -340,6 +358,21 @@ TEST(TokenMapUnitTest, UpdateHost) {
   }
 
   test_update_host.verify("ks", 4);
+}
+
+TEST(TokenMapUnitTest, KeyWithTokenOfHost) {
+  Murmur3Partitioner::Token token = Murmur3Partitioner::hash("abc");
+
+  TokenMap::Ptr token_map(TokenMap::from_partitioner(Murmur3Partitioner::name()));
+  add_keyspace_simple("ks", 1, token_map.get());
+  token_map->add_host(create_host("1.0.0.1", single_token(token)));
+  token_map->add_host(create_host("1.0.0.2", single_token(token + 1)));
+  token_map->build();
+
+  // The range of a token includes the token
+  const CopyOnWriteHostVec& replicas = token_map->get_replicas("ks", "abc");
+  ASSERT_TRUE(replicas && replicas->size() == 1);
+  EXPECT_EQ((*replicas)[0]->address(), Address("1.0.0.1", 9042));
 }
 
 /**

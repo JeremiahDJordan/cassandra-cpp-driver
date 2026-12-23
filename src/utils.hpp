@@ -71,6 +71,8 @@ String implode(const Vector<String>& vec, const char delimiter = ',');
 
 String& trim(String& str);
 
+bool from_hex(const String& hex, String* result);
+
 String& escape_id(String& str);
 
 inline size_t num_leading_zeros(int64_t value) {
