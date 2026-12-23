@@ -48,6 +48,7 @@ public:
   const String& keyspace() const { return keyspace_; }
   const RequestSettings& request_settings() const { return request_settings_; }
   const ResultResponse::PKIndexVec& key_indices() const { return key_indices_; }
+  bool is_select() const { return is_select_; }
 
 private:
   ResultResponse::ConstPtr result_;
@@ -56,6 +57,7 @@ private:
   String keyspace_;
   RequestSettings request_settings_;
   ResultResponse::PKIndexVec key_indices_;
+  bool is_select_;
 };
 
 class PreparedMetadata {
@@ -70,7 +72,8 @@ public:
         : query_(query)
         , keyspace_(keyspace)
         , result_metadata_id_(sizeof(uint16_t) + result_metadata_id.size())
-        , result_(result) {
+        , result_metadata_(result->kind() == CASS_RESULT_KIND_ROWS ? result->metadata()->copy()
+                                                                   : result->result_metadata()) {
       result_metadata_id_.encode_string(0, result_metadata_id.data(),
                                         static_cast<uint16_t>(result_metadata_id.size()));
     }
@@ -78,13 +81,13 @@ public:
     const String& query() const { return query_; }
     const String& keyspace() const { return keyspace_; }
     const Buffer& result_metadata_id() const { return result_metadata_id_; }
-    const ResultResponse::ConstPtr& result() const { return result_; }
+    const ResultMetadata::Ptr& result_metadata() const { return result_metadata_; }
 
   private:
     String query_;
     String keyspace_;
     Buffer result_metadata_id_;
-    ResultResponse::ConstPtr result_;
+    ResultMetadata::Ptr result_metadata_;
   };
 
   PreparedMetadata() {

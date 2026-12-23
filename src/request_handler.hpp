@@ -335,6 +335,7 @@ private:
   Connection* connection_;
   Timer schedule_timer_;
   int num_retries_;
+  bool is_metadata_outdated_;
   const uint64_t start_time_ns_;
 };
 

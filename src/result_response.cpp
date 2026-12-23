@@ -189,9 +189,11 @@ private:
   SimpleDataTypeCache& cache_;
 };
 
-void ResultResponse::set_metadata(const ResultMetadata::Ptr& metadata) {
+bool ResultResponse::set_metadata(const ResultMetadata::Ptr& metadata) {
+  if (metadata->column_count() != static_cast<size_t>(response_column_count_)) return false;
   metadata_ = metadata;
   decode_first_row();
+  return true;
 }
 
 bool ResultResponse::decode(Decoder& decoder) {
@@ -238,6 +240,7 @@ bool ResultResponse::decode_metadata(Decoder& decoder, ResultMetadata::Ptr* meta
 
   int32_t column_count = 0;
   CHECK_RESULT(decoder.decode_int32(column_count));
+  response_column_count_ = column_count;
 
   if (flags & CASS_RESULT_FLAG_METADATA_CHANGED) {
     if (decoder.protocol_version().supports_result_metadata_id()) {

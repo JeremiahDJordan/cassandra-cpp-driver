@@ -62,12 +62,12 @@ public:
 };
 
 /**
- * Verify that the column count of a bound statement's result metadata doesn't
- * change for older protocol versions (v4 and less) when a table's schema is altered.
+ * Verify that the column count of a bound statement's result metadata is
+ * updated for older protocol versions (v4 and less) when a table's schema is altered.
  *
  * @since 2.8
  */
-CASSANDRA_INTEGRATION_TEST_F(PreparedMetadataTests, AlterDoesntUpdateColumnCount) {
+CASSANDRA_INTEGRATION_TEST_F(PreparedMetadataTests, AlterUpdatesColumnCountV4) {
   CHECK_FAILURE;
 
   // Ensure beta protocol is not set
@@ -75,8 +75,8 @@ CASSANDRA_INTEGRATION_TEST_F(PreparedMetadataTests, AlterDoesntUpdateColumnCount
                         .with_protocol_version(CASS_PROTOCOL_VERSION_V4)
                         .connect(keyspace_name_);
 
-  // The column count will stay the same even after the alter
-  prepared_check_column_count_after_alter(session, 2u);
+  // Re-executes requesting metadata when the column count changes
+  prepared_check_column_count_after_alter(session, 3u);
 }
 
 /**

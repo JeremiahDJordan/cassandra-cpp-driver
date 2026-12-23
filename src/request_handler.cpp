@@ -109,6 +109,8 @@ void PrepareCallback::on_internal_set(ResponseMessage* response) {
           request_execution_->notify_prepared_id_mismatch(id_, result_id);
         } else {
           request_execution_->notify_result_metadata_changed(request(), result);
+          // Request metadata on retry since this execution still holds the previous cached entry
+          request_execution_->set_metadata_required();
           request_execution_->on_retry_current_host();
         }
       } else {
@@ -413,6 +415,7 @@ RequestExecution::RequestExecution(RequestHandler* request_handler)
     , request_handler_(request_handler)
     , current_host_(request_handler->next_host(RequestHandler::Protected()))
     , num_retries_(0)
+    , is_metadata_outdated_(false)
     , start_time_ns_(uv_hrtime()) {}
 
 void RequestExecution::on_execute_next(Timer* timer) { request_handler_->execute(); }
@@ -538,8 +541,14 @@ void RequestExecution::on_result_response(Connection* connection, ResponseMessag
                      "Expected metadata but no metadata in response (see CASSANDRA-8054)");
             return;
           }
-          result->set_metadata(prepared_metadata_entry()->result()->result_metadata());
-        } else if (result->metadata_changed()) {
+          if (!result->set_metadata(prepared_metadata_entry()->result_metadata())) {
+            // Column count mismatch with cached metadata; retry requesting metadata
+            is_metadata_outdated_ = true;
+            set_metadata_required();
+            retry_current_host();
+            return;
+          }
+        } else if (result->metadata_changed() || is_metadata_outdated_) {
           notify_result_metadata_changed(request(), result);
         }
       }

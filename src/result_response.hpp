@@ -42,6 +42,7 @@ public:
       : Response(CQL_OPCODE_RESULT)
       , kind_(CASS_RESULT_KIND_VOID)
       , has_more_pages_(false)
+      , response_column_count_(0)
       , row_count_(0) {
     first_row_.set_result(this);
   }
@@ -58,7 +59,8 @@ public:
 
   const ResultMetadata::Ptr& metadata() const { return metadata_; }
 
-  void set_metadata(const ResultMetadata::Ptr& metadata);
+  // Returns false if metadata's column count does not match the response.
+  bool set_metadata(const ResultMetadata::Ptr& metadata);
 
   const ResultMetadata::Ptr& result_metadata() const { return result_metadata_; }
 
@@ -104,6 +106,7 @@ private:
   int32_t kind_;
   ProtocolVersion protocol_version_;
   bool has_more_pages_; // row data
+  int32_t response_column_count_;
   ResultMetadata::Ptr metadata_;
   ResultMetadata::Ptr result_metadata_;
   StringRef paging_state_;       // row paging

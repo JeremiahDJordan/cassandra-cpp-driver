@@ -52,9 +52,11 @@ void RequestCallback::notify_write(Connection* connection, int stream) {
 }
 
 bool RequestCallback::skip_metadata() const {
-  // Skip the metadata if this an execute request and we have an entry cached
-  return request()->opcode() == CQL_OPCODE_EXECUTE && prepared_metadata_entry() &&
-         prepared_metadata_entry()->result()->result_metadata();
+  // Skip metadata for cached SELECT execute requests; other statements cannot
+  // be re-executed if the cached metadata is stale.
+  return !is_metadata_required_ && request()->opcode() == CQL_OPCODE_EXECUTE &&
+         static_cast<const ExecuteRequest*>(request())->prepared()->is_select() &&
+         prepared_metadata_entry() && prepared_metadata_entry()->result_metadata();
 }
 
 int32_t RequestCallback::encode(BufferVec* bufs) {

@@ -139,7 +139,8 @@ public:
       : wrapper_(wrapper)
       , stream_(-1)
       , state_(REQUEST_STATE_NEW)
-      , retry_consistency_(CASS_CONSISTENCY_UNKNOWN) {}
+      , retry_consistency_(CASS_CONSISTENCY_UNKNOWN)
+      , is_metadata_required_(false) {}
 
   virtual ~RequestCallback() {}
 
@@ -163,6 +164,9 @@ public:
   const Request* request() const { return wrapper_.request().get(); }
 
   bool skip_metadata() const;
+
+  // Request result metadata even if the prepared statement is cached
+  void set_metadata_required() { is_metadata_required_ = true; }
 
   CassConsistency consistency() {
     // The retry consistency takes the highest priority
@@ -209,6 +213,7 @@ private:
   int stream_;
   State state_;
   CassConsistency retry_consistency_;
+  bool is_metadata_required_;
   ScopedPtr<ResponseMessage> read_before_write_response_;
 
 private:

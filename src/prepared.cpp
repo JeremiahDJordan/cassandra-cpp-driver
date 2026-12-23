@@ -76,6 +76,11 @@ const CassDataType* cass_prepared_parameter_data_type_by_name_n(const CassPrepar
 
 } // extern "C"
 
+static bool starts_with_select(const String& query) {
+  size_t pos = query.find_first_not_of(" \t\r\n");
+  return pos != String::npos && iequals(StringRef(query).substr(pos, 6), "SELECT");
+}
+
 Prepared::Prepared(const ResultResponse::Ptr& result,
                    const PrepareRequest::ConstPtr& prepare_request,
                    const Metadata::SchemaSnapshot& schema_metadata)
@@ -83,7 +88,8 @@ Prepared::Prepared(const ResultResponse::Ptr& result,
     , id_(result->prepared_id().to_string())
     , query_(prepare_request->query())
     , keyspace_(prepare_request->keyspace())
-    , request_settings_(prepare_request->settings()) {
+    , request_settings_(prepare_request->settings())
+    , is_select_(starts_with_select(query_)) {
   assert(result->protocol_version() > 0 && "The protocol version should be set");
   if (result->protocol_version() >= CASS_PROTOCOL_VERSION_V4) {
     key_indices_ = result->pk_indices();
