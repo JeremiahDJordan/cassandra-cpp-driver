@@ -706,6 +706,8 @@ typedef enum  CassErrorSource_ {
   XX(CASS_ERROR_SOURCE_SERVER, CASS_ERROR_SERVER_READ_FAILURE, 0x1300, "Read failure") \
   XX(CASS_ERROR_SOURCE_SERVER, CASS_ERROR_SERVER_FUNCTION_FAILURE, 0x1400, "Function failure") \
   XX(CASS_ERROR_SOURCE_SERVER, CASS_ERROR_SERVER_WRITE_FAILURE, 0x1500, "Write failure") \
+  XX(CASS_ERROR_SOURCE_SERVER, CASS_ERROR_SERVER_CDC_WRITE_FAILURE, 0x1600, "CDC write failure") \
+  XX(CASS_ERROR_SOURCE_SERVER, CASS_ERROR_SERVER_CAS_WRITE_UNKNOWN, 0x1700, "CAS write unknown") \
   XX(CASS_ERROR_SOURCE_SERVER, CASS_ERROR_SERVER_SYNTAX_ERROR, 0x2000, "Syntax error") \
   XX(CASS_ERROR_SOURCE_SERVER, CASS_ERROR_SERVER_UNAUTHORIZED, 0x2100, "Unauthorized") \
   XX(CASS_ERROR_SOURCE_SERVER, CASS_ERROR_SERVER_INVALID_QUERY, 0x2200, "Invalid query") \
@@ -9565,6 +9567,7 @@ cass_error_result_code(const CassErrorResult* error_result);
  *   <li>CASS_ERROR_SERVER_READ_FAILURE</li>
  *   <li>CASS_ERROR_SERVER_WRITE_FAILURE</li>
  *   <li>CASS_ERROR_SERVER_UNAVAILABLE</li>
+ *   <li>CASS_ERROR_SERVER_CAS_WRITE_UNKNOWN</li>
  * </ul>
  *
  * @public @memberof CassErrorResult
@@ -9587,6 +9590,7 @@ cass_error_result_consistency(const CassErrorResult* error_result);
  *   <li>CASS_ERROR_SERVER_READ_FAILURE</li>
  *   <li>CASS_ERROR_SERVER_WRITE_FAILURE</li>
  *   <li>CASS_ERROR_SERVER_UNAVAILABLE</li>
+ *   <li>CASS_ERROR_SERVER_CAS_WRITE_UNKNOWN</li>
  * </ul>
  *
  * @public @memberof CassErrorResult
@@ -9610,6 +9614,7 @@ cass_error_result_responses_received(const CassErrorResult* error_result);
  *   <li>CASS_ERROR_SERVER_READ_FAILURE</li>
  *   <li>CASS_ERROR_SERVER_WRITE_FAILURE</li>
  *   <li>CASS_ERROR_SERVER_UNAVAILABLE</li>
+ *   <li>CASS_ERROR_SERVER_CAS_WRITE_UNKNOWN</li>
  * </ul>
  *
  * @public @memberof CassErrorResult

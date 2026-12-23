@@ -161,6 +161,11 @@ bool ErrorResponse::decode(Decoder& decoder) {
       CHECK_RESULT(decoder.decode_failures(failures_, num_failures_));
       CHECK_RESULT(decoder.decode_write_type(write_type_));
       break;
+    case CQL_ERROR_CAS_WRITE_UNKNOWN:
+      CHECK_RESULT(decoder.decode_uint16(cl_));
+      CHECK_RESULT(decoder.decode_int32(received_));
+      CHECK_RESULT(decoder.decode_int32(required_));
+      break;
     case CQL_ERROR_UNPREPARED:
       CHECK_RESULT(decoder.decode_string(&prepared_id_));
       break;
