@@ -39,7 +39,11 @@ endif()
 add_subdirectory(third_party/curl)
 add_subdirectory(third_party/hdr_histogram)
 add_subdirectory(third_party/http-parser)
-add_subdirectory(third_party/minizip)
+if(HAVE_ZLIB)
+  add_subdirectory(third_party/minizip)
+  set(MINIZIP_OBJECTS $<TARGET_OBJECTS:minizip>)
+  set(MINIZIP_STATIC_OBJECTS $<TARGET_OBJECTS:minizip_static>)
+endif()
 add_subdirectory(third_party/sparsehash)
 
 list(APPEND INCLUDE_DIRS 
@@ -115,7 +119,6 @@ set(HAVE_BOOST_ATOMIC ${CASS_USE_BOOST_ATOMIC})
 set(HAVE_STD_ATOMIC ${CASS_USE_STD_ATOMIC})
 set(HAVE_KERBEROS ${CASS_USE_KERBEROS})
 set(HAVE_OPENSSL ${CASS_USE_OPENSSL})
-set(HAVE_ZLIB ${CASS_USE_ZLIB})
 
 # Generate the driver_config.hpp file
 configure_file(
@@ -133,7 +136,7 @@ if(CASS_BUILD_SHARED)
     $<TARGET_OBJECTS:curl_hostcheck>
     $<TARGET_OBJECTS:hdr_histogram>
     $<TARGET_OBJECTS:http-parser>
-    $<TARGET_OBJECTS:minizip>)
+    ${MINIZIP_OBJECTS})
   target_link_libraries(cassandra ${CASS_LIBS})
   target_include_directories(cassandra PRIVATE ${INCLUDE_DIRS} ${CASS_INCLUDES})
 
@@ -170,7 +173,7 @@ if(CASS_BUILD_STATIC)
     $<TARGET_OBJECTS:curl_hostcheck_static>
     $<TARGET_OBJECTS:hdr_histogram_static>
     $<TARGET_OBJECTS:http-parser_static>
-    $<TARGET_OBJECTS:minizip_static>)
+    ${MINIZIP_STATIC_OBJECTS})
   target_link_libraries(cassandra_static ${CASS_LIBS})
   target_include_directories(cassandra_static PRIVATE ${INCLUDE_DIRS} ${CASS_INCLUDES})
 
@@ -290,6 +293,27 @@ if(CASS_BUILD_STATIC)
   if(CASS_INSTALL_PKG_CONFIG)
     if(NOT WIN32)
       if(PKG_CONFIG_FOUND)
+        # Not all systems have pkg-config files for these libraries
+        macro(add_static_dependency module flag)
+          pkg_check_modules(${module}_PC QUIET ${module})
+          if(${module}_PC_FOUND)
+            string(APPEND static_requires ", ${module}")
+          else()
+            string(APPEND static_libs " ${flag}")
+          endif()
+        endmacro()
+
+        set(static_requires "libuv")
+        set(static_libs "-lstdc++ -lm")
+        if(CASS_USE_OPENSSL)
+          string(APPEND static_requires ", openssl")
+        endif()
+        if(HAVE_ZLIB)
+          add_static_dependency(zlib -lz)
+        endif()
+        if(CASS_USE_KERBEROS)
+          add_static_dependency(krb5-gssapi -lgssapi_krb5)
+        endif()
         configure_file("${PROJECT_SOURCE_DIR}/packaging/cassandra_static.pc.in" "cassandra_static.pc" @ONLY)
         install(FILES "${CMAKE_CURRENT_BINARY_DIR}/cassandra_static.pc"
           DESTINATION "${CMAKE_INSTALL_LIBDIR}/pkgconfig")
