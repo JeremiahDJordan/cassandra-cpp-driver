@@ -499,7 +499,7 @@ void Cluster::internal_notify_host_up(const Address& address) {
 
   Host::Ptr host(it->second);
 
-  if (load_balancing_policy_->is_host_up(address)) {
+  if (is_host_up(address)) {
     // Already marked up so don't repeat duplicate notifications.
     if (!is_host_ignored(host)) {
       notify_or_record(ClusterEvent(ClusterEvent::HOST_READY, host));
@@ -524,7 +524,9 @@ void Cluster::internal_notify_host_up(const Address& address) {
 
 void Cluster::notify_host_up_after_prepare(const Host::Ptr& host) {
   notify_or_record(ClusterEvent(ClusterEvent::HOST_READY, host));
-  notify_or_record(ClusterEvent(ClusterEvent::HOST_UP, host));
+  if (is_host_up(host->address())) {
+    notify_or_record(ClusterEvent(ClusterEvent::HOST_UP, host));
+  }
 }
 
 void Cluster::internal_notify_host_down(const Address& address) {
@@ -539,7 +541,7 @@ void Cluster::internal_notify_host_down(const Address& address) {
 
   Host::Ptr host(it->second);
 
-  if (!load_balancing_policy_->is_host_up(address)) {
+  if (!is_host_up(address)) {
     // Already marked down so don't repeat duplicate notifications.
     return;
   }
@@ -641,7 +643,7 @@ void Cluster::notify_host_remove(const Address& address) {
   }
 
   // If not marked down yet then explicitly trigger the event.
-  if (load_balancing_policy_->is_host_up(address)) {
+  if (is_host_up(address)) {
     notify_or_record(ClusterEvent(ClusterEvent::HOST_DOWN, host));
   }
 
@@ -663,19 +665,26 @@ void Cluster::notify_or_record(const ClusterEvent& event) {
   }
 }
 
-// TODO: This function takes a callback because it's called from both the host up and host add handlers.
-// The usage there is to send appropriate notifications to all other nodes whether query prep succeeds or
-// not.  But that processing isn't really part of what _this_ function is trying to accomplish; that
-// responsibility really relies with the host up or host add handler itself.
+bool Cluster::has_host(const Host::Ptr& host) const {
+  LockedHostMap::const_iterator it = hosts_.find(host->address());
+  return it != hosts_.end() && it->second == host;
+}
+
+bool Cluster::is_host_up(const Address& address) const {
+  for (LoadBalancingPolicy::Vec::const_iterator it = load_balancing_policies_.begin(),
+                                                end = load_balancing_policies_.end();
+       it != end; ++it) {
+    if ((*it)->is_host_up(address)) return true;
+  }
+  return false;
+}
+
+// Prepares the cached queries on a host. If this returns true then the callback is called once,
+// whether preparing the queries succeeds or not. The host can be removed or down again by then.
 //
-// A more robust implementation would be to implement the host up and host add handlers as a combined
-// sequence of ops and then wait on that whole sequence to either complete or fail.  That's a fairly
-// significant change to the current impl, though, so for now just moving the notifications into
-// the host up/add handlers will be sufficient.
-//
-// Why does any of this matter?  Originally we were triggering this callback on socket close even when
-// we were closing a connection.  This link has already been severed (see CASSCPP-3) but that effort
-// exposed the unnecessary entanglement described above.
+// The callback can also run after the cluster is closed, because closing the cluster doesn't close
+// the connection that's used to prepare the queries. The listener can already be destroyed then
+// (see CASSCPP-3), so the handlers must not notify it.
 bool Cluster::prepare_host(const Host::Ptr& host, const PrepareHostHandler::Callback& callback) {
   if (connection_ && settings_.prepare_on_up_or_add_host) {
     PrepareHostHandler::Ptr prepare_host_handler(
@@ -690,10 +699,12 @@ bool Cluster::prepare_host(const Host::Ptr& host, const PrepareHostHandler::Call
 }
 
 void Cluster::on_prepare_host_add(const PrepareHostHandler* handler) {
+  if (is_closing_ || !has_host(handler->host())) return;
   notify_host_add_after_prepare(handler->host());
 }
 
 void Cluster::on_prepare_host_up(const PrepareHostHandler* handler) {
+  if (is_closing_ || !has_host(handler->host())) return;
   notify_host_up_after_prepare(handler->host());
 }
 
