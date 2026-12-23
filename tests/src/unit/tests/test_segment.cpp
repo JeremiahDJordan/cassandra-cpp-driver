@@ -169,6 +169,33 @@ TEST(SegmentUnitTest, ReferenceValues) {
   EXPECT_EQ(split.substr(10 + 131071, 6), String("\x64\x00\x00\xE9\x74\x28", 6));
 }
 
+static uint32_t update_crc32(uint32_t crc, char value) {
+  crc ^= static_cast<uint8_t>(value);
+  for (int bit = 0; bit < 8; ++bit) {
+    crc = (crc & 1) ? (crc >> 1) ^ 0xEDB88320 : crc >> 1;
+  }
+  return crc;
+}
+
+TEST(SegmentUnitTest, Crc32OfAnySize) {
+  const char initial_bytes[] = "\xFA\x2D\x55\xCA";
+  uint32_t initial = ~0u;
+  for (int i = 0; i < 4; ++i) {
+    initial = update_crc32(initial, initial_bytes[i]);
+  }
+
+  const size_t max_size = 5000;
+  const size_t max_offset = 15;
+  const String data(payload(max_size + max_offset));
+  for (size_t offset = 0; offset <= max_offset; ++offset) {
+    uint32_t crc = initial;
+    for (size_t size = 0; size <= max_size; ++size) {
+      if (size > 0) crc = update_crc32(crc, data[offset + size - 1]);
+      ASSERT_EQ(segment_crc32(data.data() + offset, size), ~crc) << offset << " " << size;
+    }
+  }
+}
+
 TEST(SegmentUnitTest, MessagesShareSegments) {
   Vector<String> messages;
   messages.push_back(payload(100));

@@ -25,6 +25,25 @@
 #include <limits>
 #include <string.h>
 
+#if defined(__GNUC__) && defined(__AARCH64EL__) && (defined(__linux__) || defined(__APPLE__))
+#define HAVE_ARM_CRC32
+#if defined(__linux__)
+#include <asm/hwcap.h>
+#include <sys/auxv.h>
+#else
+#include <sys/sysctl.h>
+#endif
+#if (defined(__clang__) ? __clang_major__ >= 16 : __GNUC__ >= 8) && \
+    (defined(__APPLE__) || defined(HWCAP_SHA3))
+#define HAVE_ARM_FOLD_CRC32
+#include <arm_neon.h>
+#endif
+#elif defined(__x86_64__) && (defined(__clang__) || __GNUC__ >= 5)
+#define HAVE_X86_CRC32
+#include <cpuid.h>
+#include <wmmintrin.h>
+#endif
+
 #if defined(HAVE_ZLIB)
 #include <zlib.h>
 #endif
@@ -55,7 +74,7 @@ const Crc24Table crc24_table__;
 
 // CRC-32 (IEEE 802.3)
 #if defined(HAVE_ZLIB)
-uint32_t update_crc32(uint32_t crc, const char* data, size_t size) {
+uint32_t update_crc32_generic(uint32_t crc, const char* data, size_t size) {
   return crc32(crc, reinterpret_cast<const Bytef*>(data), size);
 }
 #else
@@ -79,7 +98,7 @@ struct Crc32Table {
 
 const Crc32Table crc32_table__;
 
-uint32_t update_crc32(uint32_t crc, const char* data, size_t size) {
+uint32_t update_crc32_generic(uint32_t crc, const char* data, size_t size) {
   const uint32_t(*t)[256] = crc32_table__.values;
   const uint8_t* pos = reinterpret_cast<const uint8_t*>(data);
   crc = ~crc;
@@ -92,6 +111,197 @@ uint32_t update_crc32(uint32_t crc, const char* data, size_t size) {
     crc = t[0][(crc ^ *pos++) & 0xFF] ^ (crc >> 8);
   }
   return ~crc;
+}
+#endif
+
+#if defined(HAVE_ARM_CRC32)
+#if defined(__APPLE__)
+bool has_arm_feature(const char* name) {
+  int value = 0;
+  size_t size = sizeof(value);
+  return sysctlbyname(name, &value, &size, NULL, 0) == 0 && value != 0;
+}
+#endif
+
+bool has_arm_crc32() {
+#if defined(__linux__)
+  return (getauxval(AT_HWCAP) & HWCAP_CRC32) != 0;
+#else
+  return has_arm_feature("hw.optional.arm.FEAT_CRC32") ||
+         has_arm_feature("hw.optional.armv8_crc32"); // Before macOS 12
+#endif
+}
+
+inline uint32_t arm_crc32(uint32_t crc, uint8_t value) {
+  __asm__(".arch_extension crc\n\tcrc32b %w0, %w0, %w1" : "+r"(crc) : "r"(value));
+  return crc;
+}
+
+inline uint32_t arm_crc32(uint32_t crc, const char* data) {
+  uint64_t value;
+  memcpy(&value, data, sizeof(value));
+  __asm__(".arch_extension crc\n\tcrc32x %w0, %w0, %x1" : "+r"(crc) : "r"(value));
+  return crc;
+}
+
+#if defined(HAVE_ARM_FOLD_CRC32)
+bool has_arm_fold_crc32() {
+#if defined(__linux__)
+  const unsigned long needed = HWCAP_PMULL | HWCAP_SHA3;
+  return (getauxval(AT_HWCAP) & needed) == needed;
+#else
+  return has_arm_feature("hw.optional.arm.FEAT_PMULL") &&
+         has_arm_feature("hw.optional.arm.FEAT_SHA3");
+#endif
+}
+
+#define ARM_FOLD_TARGET __attribute__((target("arch=armv8.2-a+crypto+sha3")))
+
+ARM_FOLD_TARGET inline uint8x16_t load(const char* data) {
+  return vld1q_u8(reinterpret_cast<const uint8_t*>(data));
+}
+
+ARM_FOLD_TARGET inline uint8x16_t fold(uint8x16_t value, poly64x2_t constants, uint8x16_t data) {
+  poly64x2_t v = vreinterpretq_p64_u8(value);
+  poly128_t low = vmull_p64(vgetq_lane_p64(v, 0), vgetq_lane_p64(constants, 0));
+  poly128_t high = vmull_high_p64(v, constants);
+  return veor3q_u8(vreinterpretq_u8_p128(low), vreinterpretq_u8_p128(high), data);
+}
+
+// Reduces blocks of 128 bytes to 16 bytes and returns their checksum. It's the same method as for
+// x86-64. The values aren't an array, because GCC wouldn't keep it in registers.
+ARM_FOLD_TARGET uint32_t fold_crc32(uint32_t crc, const char* data, size_t size) {
+  const poly64x2_t fold_128_bytes =
+      vcombine_p64(vcreate_p64(0x1e88ef372ULL), vcreate_p64(0x14a7fe880ULL));
+  const poly64x2_t fold_16_bytes =
+      vcombine_p64(vcreate_p64(0x1751997d0ULL), vcreate_p64(0x0ccaa009eULL));
+  const char* end = data + size;
+
+  uint8x16_t v0 =
+      veorq_u8(load(data), vreinterpretq_u8_u32(vsetq_lane_u32(crc, vdupq_n_u32(0), 0)));
+  uint8x16_t v1 = load(data + 16);
+  uint8x16_t v2 = load(data + 32);
+  uint8x16_t v3 = load(data + 48);
+  uint8x16_t v4 = load(data + 64);
+  uint8x16_t v5 = load(data + 80);
+  uint8x16_t v6 = load(data + 96);
+  uint8x16_t v7 = load(data + 112);
+  for (data += 128; data != end; data += 128) {
+    v0 = fold(v0, fold_128_bytes, load(data));
+    v1 = fold(v1, fold_128_bytes, load(data + 16));
+    v2 = fold(v2, fold_128_bytes, load(data + 32));
+    v3 = fold(v3, fold_128_bytes, load(data + 48));
+    v4 = fold(v4, fold_128_bytes, load(data + 64));
+    v5 = fold(v5, fold_128_bytes, load(data + 80));
+    v6 = fold(v6, fold_128_bytes, load(data + 96));
+    v7 = fold(v7, fold_128_bytes, load(data + 112));
+  }
+  v1 = fold(v0, fold_16_bytes, v1);
+  v2 = fold(v1, fold_16_bytes, v2);
+  v3 = fold(v2, fold_16_bytes, v3);
+  v4 = fold(v3, fold_16_bytes, v4);
+  v5 = fold(v4, fold_16_bytes, v5);
+  v6 = fold(v5, fold_16_bytes, v6);
+  v7 = fold(v6, fold_16_bytes, v7);
+
+  char result[16];
+  vst1q_u8(reinterpret_cast<uint8_t*>(result), v7);
+  return arm_crc32(arm_crc32(0, result), result + 8);
+}
+#endif
+
+uint32_t update_crc32(uint32_t crc, const char* data, size_t size) {
+  static const bool is_supported = has_arm_crc32();
+  if (!is_supported) return update_crc32_generic(crc, data, size);
+
+#if defined(HAVE_ARM_FOLD_CRC32)
+  static const bool is_fold_supported = has_arm_fold_crc32();
+  if (is_fold_supported && size >= 128) {
+    const size_t folded_size = size / 128 * 128;
+    crc = ~fold_crc32(~crc, data, folded_size);
+    data += folded_size;
+    size -= folded_size;
+  }
+#endif
+
+#if defined(HAVE_ZLIB)
+  // The CPU can process several independent checksums at the same time.
+  if (size >= 4096) {
+    const size_t part = size / 24 * 8;
+    uint32_t crc1 = ~crc, crc2 = ~0u, crc3 = ~0u;
+    for (const char* end = data + part; data != end; data += 8) {
+      crc1 = arm_crc32(crc1, data);
+      crc2 = arm_crc32(crc2, data + part);
+      crc3 = arm_crc32(crc3, data + 2 * part);
+    }
+    crc = crc32_combine(crc32_combine(~crc1, ~crc2, part), ~crc3, part);
+    data += 2 * part;
+    size -= 3 * part;
+  }
+#endif
+
+  crc = ~crc;
+  for (; size >= 8; size -= 8, data += 8) {
+    crc = arm_crc32(crc, data);
+  }
+  for (; size > 0; --size) {
+    crc = arm_crc32(crc, static_cast<uint8_t>(*data++));
+  }
+  return ~crc;
+}
+#elif defined(HAVE_X86_CRC32)
+bool has_x86_crc32() {
+  unsigned int eax, ebx, ecx = 0, edx;
+  return __get_cpuid(1, &eax, &ebx, &ecx, &edx) && (ecx & (1 << 1)) != 0; // PCLMULQDQ
+}
+
+__attribute__((target("pclmul,sse2"))) inline __m128i fold(__m128i value, __m128i constants,
+                                                           __m128i data) {
+  return _mm_xor_si128(_mm_xor_si128(_mm_clmulepi64_si128(value, constants, 0x00),
+                                     _mm_clmulepi64_si128(value, constants, 0x11)),
+                       data);
+}
+
+// Reduces blocks of 64 bytes to 16 bytes that have the same checksum. The constants are from "Fast
+// CRC Computation for Generic Polynomials Using PCLMULQDQ Instruction" (Intel, 2009).
+__attribute__((target("pclmul,sse2"))) void fold_crc32(uint32_t crc, const char* data, size_t size,
+                                                       char* result) {
+  const __m128i fold_64_bytes = _mm_set_epi64x(0x1c6e41596ULL, 0x154442bd4ULL);
+  const __m128i fold_16_bytes = _mm_set_epi64x(0x0ccaa009eULL, 0x1751997d0ULL);
+  const __m128i* pos = reinterpret_cast<const __m128i*>(data);
+  const __m128i* end = reinterpret_cast<const __m128i*>(data + size);
+
+  __m128i values[4];
+  for (int i = 0; i < 4; ++i) {
+    values[i] = _mm_loadu_si128(pos++);
+  }
+  values[0] = _mm_xor_si128(values[0], _mm_cvtsi32_si128(crc));
+  while (pos != end) {
+    for (int i = 0; i < 4; ++i) {
+      values[i] = fold(values[i], fold_64_bytes, _mm_loadu_si128(pos++));
+    }
+  }
+  for (int i = 1; i < 4; ++i) {
+    values[0] = fold(values[0], fold_16_bytes, values[i]);
+  }
+  _mm_storeu_si128(reinterpret_cast<__m128i*>(result), values[0]);
+}
+
+uint32_t update_crc32(uint32_t crc, const char* data, size_t size) {
+  static const bool is_supported = has_x86_crc32();
+  if (is_supported && size >= 64) {
+    const size_t folded_size = size / 64 * 64;
+    char result[16];
+    fold_crc32(~crc, data, folded_size, result);
+    crc = update_crc32_generic(~0u, result, sizeof(result));
+    data += folded_size;
+    size -= folded_size;
+  }
+  return update_crc32_generic(crc, data, size);
+}
+#else
+uint32_t update_crc32(uint32_t crc, const char* data, size_t size) {
+  return update_crc32_generic(crc, data, size);
 }
 #endif
 
