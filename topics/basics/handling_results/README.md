@@ -97,6 +97,16 @@ void iterate_over_rows(CassFuture* future) {
 }
 ```
 
+`cass_iterator_next()` also returns `cass_false` if the next row or item can't be
+decoded, because the data of the response is damaged. Use
+`cass_iterator_error_code()` after the loop to find out:
+
+```c
+if (cass_iterator_error_code(iterator) != CASS_OK) {
+  /* Not all rows were read */
+}
+```
+
 All iterators use the same pattern, but will have different iterator creation
 and retrieval functions. Iterating over a map collection is slightly different
 because it has two values per entry, but utilizes the same basic pattern.

@@ -37,8 +37,9 @@ public:
   }
 
   virtual bool next() {
-    return (index_ + 1 < result_->row_count()) &&
-           (++index_ < 1 || decode_next_row(decoder_, row_.values));
+    if (index_ + 1 >= result_->row_count() || error_code() != CASS_OK) return false;
+    if (++index_ < 1 || decode_next_row(decoder_, row_.values)) return true;
+    return set_damaged();
   }
 
   const Row* row() const {

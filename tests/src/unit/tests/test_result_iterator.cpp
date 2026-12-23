@@ -144,6 +144,14 @@ public:
     cass_iterator_free(iterator);
   }
 
+  // Checks that the next item is damaged, and that the iterator doesn't continue after it.
+  void check_damaged(CassIterator* iterator) {
+    EXPECT_FALSE(cass_iterator_next(iterator));
+    EXPECT_EQ(cass_iterator_error_code(iterator), CASS_ERROR_LIB_NOT_ENOUGH_DATA);
+    EXPECT_FALSE(cass_iterator_next(iterator));
+    cass_iterator_free(iterator);
+  }
+
 protected:
   String body_;
   size_t rows_start_;
@@ -220,6 +228,7 @@ TEST_F(ResultIteratorUnitTest, NullsAndNestedTypes) {
   ASSERT_TRUE(cass_iterator_next(iterator));
   check_row(cass_iterator_get_row(iterator), 3, "", 0);
   EXPECT_FALSE(cass_iterator_next(iterator));
+  EXPECT_EQ(cass_iterator_error_code(iterator), CASS_OK);
   cass_iterator_free(iterator);
 
   // The iterator doesn't change the first row, and its text is valid as long as the result.
@@ -256,6 +265,7 @@ TEST_F(ResultIteratorUnitTest, InvalidCountInLastRow) {
   EXPECT_TRUE(cass_iterator_next(iterator));
   EXPECT_TRUE(cass_iterator_next(iterator));
   EXPECT_FALSE(cass_iterator_next(iterator));
+  EXPECT_EQ(cass_iterator_error_code(iterator), CASS_ERROR_LIB_NOT_ENOUGH_DATA);
   cass_iterator_free(iterator);
 }
 
@@ -271,9 +281,66 @@ TEST_F(ResultIteratorUnitTest, TruncatedRows) {
     while (cass_iterator_next(iterator)) {
       ++rows;
     }
+    EXPECT_EQ(cass_iterator_error_code(iterator), CASS_ERROR_LIB_NOT_ENOUGH_DATA);
+    EXPECT_FALSE(cass_iterator_next(iterator));
     cass_iterator_free(iterator);
     EXPECT_GE(rows, max_rows);
     max_rows = rows;
   }
   EXPECT_EQ(max_rows, 2);
+}
+
+TEST_F(ResultIteratorUnitTest, DamagedRow) {
+  // The last value of the second row is longer than the response, the third row is intact.
+  body_[null_row_start_ + (NUM_COLUMNS - 1) * sizeof(int32_t)] = 0x7f;
+  ASSERT_TRUE(decode(body_.size()));
+
+  CassIterator* iterator = cass_iterator_from_result(result());
+  EXPECT_TRUE(cass_iterator_next(iterator));
+  EXPECT_EQ(cass_iterator_error_code(iterator), CASS_OK);
+  check_damaged(iterator);
+}
+
+TEST_F(ResultIteratorUnitTest, DamagedCollections) {
+  // The second item is longer than the value. The bytes after its length are a null.
+  const char list_data[] = "\0\0\0\4\0\0\0\1\0\0\0\5\xff\xff\xff\xff";
+  DataType::Vec types(1, DataType::ConstPtr(new DataType(CASS_VALUE_TYPE_INT)));
+  DataType::ConstPtr list_type(new CollectionType(CASS_VALUE_TYPE_LIST, types, false));
+  Value list(list_type, 3, Decoder(list_data, sizeof(list_data) - 1));
+
+  CassIterator* iterator = cass_iterator_from_collection(CassValue::to(&list));
+  EXPECT_TRUE(cass_iterator_next(iterator));
+  EXPECT_EQ(cass_iterator_error_code(iterator), CASS_OK);
+  check_damaged(iterator);
+
+  // The first value is longer than the map. The bytes after its length are two nulls.
+  const char map_data[] = "\0\0\0\4\0\0\0\1\0\0\0\x09\xff\xff\xff\xff\xff\xff\xff\xff";
+  types.push_back(types[0]);
+  DataType::ConstPtr map_type(new CollectionType(CASS_VALUE_TYPE_MAP, types, false));
+  Value map(map_type, 2, Decoder(map_data, sizeof(map_data) - 1));
+  check_damaged(cass_iterator_from_map(CassValue::to(&map)));
+}
+
+TEST_F(ResultIteratorUnitTest, DamagedTuple) {
+  // The second value is longer than the tuple. The bytes after its length are a null.
+  const char data[] = "\0\0\0\4\0\0\0\1\0\0\0\5\xff\xff\xff\xff";
+  DataType::Vec types(3, DataType::ConstPtr(new DataType(CASS_VALUE_TYPE_INT)));
+  Value tuple(DataType::ConstPtr(new TupleType(types, false)), Decoder(data, sizeof(data) - 1));
+
+  CassIterator* iterator = cass_iterator_from_tuple(CassValue::to(&tuple));
+  EXPECT_TRUE(cass_iterator_next(iterator));
+  EXPECT_EQ(cass_iterator_error_code(iterator), CASS_OK);
+  check_damaged(iterator);
+}
+
+TEST_F(ResultIteratorUnitTest, TupleWithFewerValues) {
+  const char data[] = "\0\0\0\4\0\0\0\1";
+  DataType::Vec types(2, DataType::ConstPtr(new DataType(CASS_VALUE_TYPE_INT)));
+  Value tuple(DataType::ConstPtr(new TupleType(types, false)), Decoder(data, sizeof(data) - 1));
+
+  CassIterator* iterator = cass_iterator_from_tuple(CassValue::to(&tuple));
+  EXPECT_TRUE(cass_iterator_next(iterator));
+  EXPECT_FALSE(cass_iterator_next(iterator));
+  EXPECT_EQ(cass_iterator_error_code(iterator), CASS_OK);
+  cass_iterator_free(iterator);
 }
