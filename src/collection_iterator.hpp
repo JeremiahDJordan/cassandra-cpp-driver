@@ -47,7 +47,9 @@ public:
       , index_(-1)
       , count_(collection_->value_type() == CASS_VALUE_TYPE_MAP
                    ? (2 * collection_->count())
-                   : (collection_->is_collection() ? collection_->count() : 0)) {}
+                   : (collection_->is_collection() ? collection_->count() : 0)) {
+    value_ = Value(collection_->primary_data_type());
+  }
 
   virtual bool next();
 

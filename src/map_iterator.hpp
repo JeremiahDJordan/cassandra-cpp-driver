@@ -30,10 +30,11 @@ class MapIterator : public Iterator {
 public:
   MapIterator(const Value* map)
       : Iterator(CASS_ITERATOR_TYPE_MAP)
-      , map_(map)
       , decoder_(map->decoder())
+      , key_(map->primary_data_type())
+      , value_(map->secondary_data_type())
       , index_(-1)
-      , count_(map_->count()) {}
+      , count_(map->count()) {}
 
   virtual bool next();
 
@@ -51,7 +52,6 @@ private:
   bool decode_pair();
 
 private:
-  const Value* map_;
   Decoder decoder_;
   Value key_;
   Value value_;

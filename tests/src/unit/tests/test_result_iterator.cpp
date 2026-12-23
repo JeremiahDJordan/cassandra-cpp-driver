@@ -277,3 +277,59 @@ TEST_F(ResultIteratorUnitTest, TruncatedRows) {
   }
   EXPECT_EQ(max_rows, 2);
 }
+
+TEST_F(ResultIteratorUnitTest, NestedItemsAndNulls) {
+  // [[1], null, [2, 3]]
+  const char list_data[] = "\0\0\0\x0C\0\0\0\1\0\0\0\4\0\0\0\1"
+                           "\xff\xff\xff\xff"
+                           "\0\0\0\x14\0\0\0\2\0\0\0\4\0\0\0\2\0\0\0\4\0\0\0\3";
+  const DataType::ConstPtr int_type(new DataType(CASS_VALUE_TYPE_INT));
+  const DataType::ConstPtr item_type(
+      new CollectionType(CASS_VALUE_TYPE_LIST, DataType::Vec(1, int_type), true));
+  const DataType::ConstPtr list_type(
+      new CollectionType(CASS_VALUE_TYPE_LIST, DataType::Vec(1, item_type), false));
+  Value list(list_type, 3, Decoder(list_data, sizeof(list_data) - 1));
+
+  int32_t expected = 0;
+  const size_t counts[] = { 1, 0, 2 };
+  CassIterator* iterator = cass_iterator_from_collection(CassValue::to(&list));
+  for (size_t i = 0; i < 3; ++i) {
+    ASSERT_TRUE(cass_iterator_next(iterator));
+    const CassValue* item = cass_iterator_get_value(iterator);
+    EXPECT_EQ(cass_value_is_null(item), counts[i] == 0 ? cass_true : cass_false);
+    EXPECT_EQ(cass_value_item_count(item), counts[i]);
+    if (counts[i] == 0) continue;
+    CassIterator* items = cass_iterator_from_collection(item);
+    while (cass_iterator_next(items)) {
+      int32_t value = 0;
+      EXPECT_EQ(cass_value_get_int32(cass_iterator_get_value(items), &value), CASS_OK);
+      EXPECT_EQ(value, ++expected);
+    }
+    cass_iterator_free(items);
+  }
+  EXPECT_EQ(expected, 3);
+  EXPECT_FALSE(cass_iterator_next(iterator));
+  cass_iterator_free(iterator);
+
+  // {1: null, 2: 3}
+  const char map_data[] = "\0\0\0\4\0\0\0\1\xff\xff\xff\xff"
+                          "\0\0\0\4\0\0\0\2\0\0\0\4\0\0\0\3";
+  const DataType::ConstPtr map_type(
+      new CollectionType(CASS_VALUE_TYPE_MAP, DataType::Vec(2, int_type), false));
+  Value map(map_type, 2, Decoder(map_data, sizeof(map_data) - 1));
+
+  int32_t key = 0;
+  int32_t value = 0;
+  iterator = cass_iterator_from_map(CassValue::to(&map));
+  ASSERT_TRUE(cass_iterator_next(iterator));
+  EXPECT_EQ(cass_value_get_int32(cass_iterator_get_map_key(iterator), &key), CASS_OK);
+  EXPECT_EQ(key, 1);
+  EXPECT_TRUE(cass_value_is_null(cass_iterator_get_map_value(iterator)));
+  ASSERT_TRUE(cass_iterator_next(iterator));
+  EXPECT_EQ(cass_value_get_int32(cass_iterator_get_map_key(iterator), &key), CASS_OK);
+  EXPECT_EQ(cass_value_get_int32(cass_iterator_get_map_value(iterator), &value), CASS_OK);
+  EXPECT_EQ(key, 2);
+  EXPECT_EQ(value, 3);
+  EXPECT_FALSE(cass_iterator_next(iterator));
+  cass_iterator_free(iterator);
+}

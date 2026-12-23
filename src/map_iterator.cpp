@@ -21,12 +21,7 @@
 using namespace datastax::internal::core;
 
 bool MapIterator::decode_pair() {
-  key_ = decoder_.decode_value(map_->primary_data_type());
-  if (key_.data_type()) {
-    value_ = decoder_.decode_value(map_->secondary_data_type());
-    return value_.is_valid();
-  }
-  return false;
+  return decoder_.update_value(key_) && decoder_.update_value(value_);
 }
 
 bool MapIterator::next() {
