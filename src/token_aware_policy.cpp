@@ -56,15 +56,15 @@ void TokenAwarePolicy::init(const Host::Ptr& connected_host, const HostMap& host
 QueryPlan* TokenAwarePolicy::new_query_plan(const String& keyspace, RequestHandler* request_handler,
                                             const TokenMap* token_map) {
   if (request_handler != NULL) {
-    const RoutableRequest* request =
-        static_cast<const RoutableRequest*>(request_handler->request());
+    const Request* request = request_handler->request();
     switch (request->opcode()) {
       {
         case CQL_OPCODE_QUERY:
         case CQL_OPCODE_EXECUTE:
         case CQL_OPCODE_BATCH:
           String routing_key;
-          if (request->get_routing_key(&routing_key) && !keyspace.empty()) {
+          if (static_cast<const RoutableRequest*>(request)->get_routing_key(&routing_key) &&
+              !keyspace.empty()) {
             if (token_map != NULL) {
               CopyOnWriteHostVec replicas = token_map->get_replicas(keyspace, routing_key);
               if (replicas && !replicas->empty()) {
