@@ -196,6 +196,7 @@ private:
   void finish();
 
   void on_error(ConnectionError code, const String& message);
+  void maybe_start_segments();
   void on_ready_or_set_keyspace();
   void on_ready_or_register_for_events();
   void on_supported(ResponseMessage* response);

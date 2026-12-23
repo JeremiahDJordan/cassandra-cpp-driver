@@ -43,6 +43,8 @@ using datastax::internal::Memory;
 using datastax::internal::OStringStream;
 using datastax::internal::ScopedMutex;
 using datastax::internal::trim;
+using datastax::internal::core::Buffer;
+using datastax::internal::core::BufferVec;
 using datastax::internal::core::UuidGen;
 
 #define SSL_BUF_SIZE 8192
@@ -1459,7 +1461,11 @@ Request::Request(int8_t version, int8_t flags, int16_t stream, int8_t opcode, co
 void Request::write(int8_t opcode, const String& body) { write(stream_, opcode, body); }
 
 void Request::write(int16_t stream, int8_t opcode, const String& body) {
-  client_->write(encode_header(version_, flags_, stream, opcode, body.size()) + body);
+  client_->write_message(encode_header(version_, flags_, stream, opcode, body.size()) + body);
+  if (version_ == 5 && opcode_ == OPCODE_STARTUP &&
+      (opcode == OPCODE_READY || opcode == OPCODE_AUTHENTICATE)) {
+    client_->start_segments();
+  }
 }
 
 void Request::error(int32_t code, const String& message) {
@@ -2091,7 +2097,34 @@ void ProtocolHandler::decode_body(ClientConnection* client, const char* body, in
   request_handler_->run(request.get());
 }
 
-void ClientConnection::on_read(const char* data, size_t len) { handler_.decode(this, data, len); }
+void ClientConnection::on_read(const char* data, size_t len) {
+  if (!segment_reader_) {
+    handler_.decode(this, data, len);
+  } else if (!segment_reader_->read(data, len)) {
+    close();
+  }
+}
+
+bool ClientConnection::on_payload(const char* payload, size_t size, bool is_self_contained) {
+  handler_.decode(this, payload, size);
+  return true;
+}
+
+void ClientConnection::start_segments() {
+  segment_reader_.reset(new SegmentReader(this, &segment_buffers_));
+}
+
+void ClientConnection::write_message(const String& message) {
+  if (!segment_reader_) {
+    write(message);
+    return;
+  }
+
+  BufferVec segments;
+  encode_segments(BufferVec(1, Buffer(message.data(), message.size())),
+                  Vector<size_t>(1, message.size()), &segments);
+  write(segments[0].data(), segments[0].size());
+}
 
 Event::Event(const String& event_body)
     : event_body_(event_body) {}
@@ -2102,7 +2135,7 @@ void Event::run(internal::ServerConnection* server_connection) {
        it != end; ++it) {
     ClientConnection* client = static_cast<ClientConnection*>(*it);
     if (client->is_registered_for_events() && client->protocol_version() > 0) {
-      client->write(
+      client->write_message(
           encode_header(client->protocol_version(), 0, -1, OPCODE_EVENT, event_body_.size()) +
           event_body_);
     }

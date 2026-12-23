@@ -17,6 +17,8 @@
 */
 
 #include "event_loop.hpp"
+
+#include "segment.hpp"
 #include "ssl.hpp"
 
 #if !defined(_WIN32)
@@ -51,7 +53,8 @@ EventLoop::EventLoop()
     , is_joinable_(false)
     , is_closing_(false)
     , io_time_start_(0)
-    , io_time_elapsed_(0) {
+    , io_time_elapsed_(0)
+    , segment_buffers_(CASS_SEGMENT_BUFFER_SIZE) {
   // Set user data for PooledConnection to start the I/O elapsed time.
   loop_.data = this;
 }

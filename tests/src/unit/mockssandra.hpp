@@ -33,6 +33,7 @@
 #include "map.hpp"
 #include "ref_counted.hpp"
 #include "scoped_ptr.hpp"
+#include "segment.hpp"
 #include "string.hpp"
 #include "third_party/mt19937_64/mt19937_64.hpp"
 #include "timer.hpp"
@@ -57,7 +58,10 @@ using datastax::internal::Vector;
 using datastax::internal::core::Address;
 using datastax::internal::core::EventLoop;
 using datastax::internal::core::EventLoopGroup;
+using datastax::internal::core::ReadBufferCache;
 using datastax::internal::core::RoundRobinEventLoopGroup;
+using datastax::internal::core::SegmentHandler;
+using datastax::internal::core::SegmentReader;
 using datastax::internal::core::Task;
 using datastax::internal::core::Timer;
 
@@ -234,8 +238,7 @@ enum {
   FLAG_COMPRESSION = 0x01,
   FLAG_TRACING = 0x02,
   FLAG_CUSTOM_PAYLOAD = 0x04,
-  FLAG_WARNING = 0x08,
-  FLAG_BETA = 0x10
+  FLAG_WARNING = 0x08
 };
 
 enum {
@@ -1002,7 +1005,9 @@ private:
   int32_t length_;
 };
 
-class ClientConnection : public internal::ClientConnection {
+class ClientConnection
+    : public internal::ClientConnection
+    , private SegmentHandler {
 public:
   ClientConnection(internal::ServerConnection* server, const RequestHandler* request_handler,
                    const Cluster* cluster)
@@ -1013,6 +1018,10 @@ public:
       , is_registered_for_events_(false) {}
 
   virtual void on_read(const char* data, size_t len);
+
+  // Write a message, in a segment if the client uses protocol v5 and the handshake is done.
+  void write_message(const String& message);
+  void start_segments();
 
   const Cluster* cluster() const { return cluster_; }
 
@@ -1028,11 +1037,17 @@ public:
   void set_keyspace(const String& keyspace) { keyspace_ = keyspace; }
 
 private:
+  virtual char* split_payload(size_t size, bool* is_last) { return NULL; }
+  virtual bool on_payload(const char* payload, size_t size, bool is_self_contained);
+
+private:
   ProtocolHandler handler_;
   String keyspace_;
   const Cluster* cluster_;
   int protocol_version_;
   bool is_registered_for_events_;
+  ReadBufferCache segment_buffers_;
+  ScopedPtr<SegmentReader> segment_reader_; // NULL without segments
   Options options_;
 };
 

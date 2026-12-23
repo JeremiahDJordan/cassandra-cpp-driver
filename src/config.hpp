@@ -43,7 +43,6 @@ public:
   Config()
       : port_(CASS_DEFAULT_PORT)
       , protocol_version_(ProtocolVersion::highest_supported())
-      , use_beta_protocol_version_(CASS_DEFAULT_USE_BETA_PROTOCOL_VERSION)
       , thread_count_io_(CASS_DEFAULT_THREAD_COUNT_IO)
       , queue_size_io_(CASS_DEFAULT_QUEUE_SIZE_IO)
       , core_connections_per_host_(CASS_DEFAULT_NUM_CONNECTIONS_PER_HOST)
@@ -180,10 +179,6 @@ public:
   ProtocolVersion protocol_version() const { return protocol_version_; }
 
   void set_protocol_version(ProtocolVersion version) { protocol_version_ = version; }
-
-  bool use_beta_protocol_version() const { return use_beta_protocol_version_; }
-
-  void set_use_beta_protocol_version(bool enable) { use_beta_protocol_version_ = enable; }
 
   CassLogLevel log_level() const { return log_level_; }
 
@@ -407,7 +402,6 @@ private:
 private:
   int port_;
   ProtocolVersion protocol_version_;
-  bool use_beta_protocol_version_;
   AddressVec contact_points_;
   unsigned thread_count_io_;
   unsigned queue_size_io_;

@@ -1602,7 +1602,9 @@ cass_cluster_set_authenticator_callbacks(CassCluster* cluster,
  * Sets the protocol version. The driver will automatically downgrade to the lowest
  * supported protocol version.
  *
- * <b>Default:</b> CASS_PROTOCOL_VERSION_V4 or CASS_PROTOCOL_VERSION_DSEV1 when
+ * <b>Note:</b> CASS_PROTOCOL_VERSION_V5 requires Cassandra 4.0 or later.
+ *
+ * <b>Default:</b> CASS_PROTOCOL_VERSION_V4 or CASS_PROTOCOL_VERSION_DSEV2 when
  * using the DSE driver with DataStax Enterprise.
  *
  * @public @memberof CassCluster
@@ -1610,25 +1612,23 @@ cass_cluster_set_authenticator_callbacks(CassCluster* cluster,
  * @param[in] cluster
  * @param[in] protocol_version
  * @return CASS_OK if successful, otherwise an error occurred.
- *
- * @see cass_cluster_set_use_beta_protocol_version()
  */
 CASS_EXPORT CassError
 cass_cluster_set_protocol_version(CassCluster* cluster,
                                   int protocol_version);
 
 /**
- * Use the newest beta protocol version. This currently enables the use of
- * protocol version v5 (CASS_PROTOCOL_VERSION_V5) or DSEv2 (CASS_PROTOCOL_VERSION_DSEV2)
- * when using the DSE driver with DataStax Enterprise.
+ * Use the newest beta protocol version. This currently does nothing because there is
+ * no beta protocol version. Use cass_cluster_set_protocol_version() to enable protocol
+ * version v5 (CASS_PROTOCOL_VERSION_V5).
  *
  * <b>Default:</b> cass_false
  *
  * @public @memberof CassCluster
  *
  * @param[in] cluster
- * @param[in] enable if false the highest non-beta protocol version will be used
- * @return CASS_OK if successful, otherwise an error occurred.
+ * @param[in] enable
+ * @return CASS_OK
  */
 CASS_EXPORT CassError
 cass_cluster_set_use_beta_protocol_version(CassCluster* cluster,
@@ -2751,6 +2751,8 @@ cass_cluster_set_prepare_on_up_or_add_host(CassCluster* cluster,
  * This can help facilitate uninterrupted cluster upgrades where tables using
  * <b>COMPACT_STORAGE</b> will operate in "compatibility mode" for
  * <b>BATCH</b>, <b>DELETE</b>, <b>SELECT</b>, and <b>UPDATE</b> CQL operations.
+ *
+ * <b>Note:</b> This has no effect with protocol version v5, which doesn't have this option.
  *
  * <b>Default:</b> cass_false
  *

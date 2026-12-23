@@ -465,7 +465,7 @@ private:
     writer.Key("protocolVersion");
     writer.Uint(config_.protocol_version().value());
     writer.Key("useBetaProtocol");
-    writer.Bool(config_.use_beta_protocol_version());
+    writer.Bool(false);
     writer.Key("threadCountIo");
     writer.Uint(config_.thread_count_io());
     writer.Key("queueSizeIo");

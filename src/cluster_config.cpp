@@ -47,35 +47,28 @@ void cass_cluster_set_ssl(CassCluster* cluster, CassSsl* ssl) {
 }
 
 CassError cass_cluster_set_protocol_version(CassCluster* cluster, int protocol_version) {
-  if (cluster->config().use_beta_protocol_version()) {
-    LOG_ERROR("The protocol version is already set to the newest beta version %s "
-              "and cannot be explicitly set.",
-              ProtocolVersion::newest_beta().to_string().c_str());
+  ProtocolVersion version(protocol_version);
+  if (version < ProtocolVersion::lowest_supported()) {
+    LOG_ERROR("Protocol version %s is lower than the lowest supported "
+              "protocol version %s",
+              version.to_string().c_str(), ProtocolVersion::lowest_supported().to_string().c_str());
     return CASS_ERROR_LIB_BAD_PARAMS;
-  } else {
-    ProtocolVersion version(protocol_version);
-    if (version < ProtocolVersion::lowest_supported()) {
-      LOG_ERROR("Protocol version %s is lower than the lowest supported "
-                "protocol version %s",
-                version.to_string().c_str(),
-                ProtocolVersion::lowest_supported().to_string().c_str());
-      return CASS_ERROR_LIB_BAD_PARAMS;
-    } else if (version > ProtocolVersion::highest_supported(version.is_dse())) {
-      LOG_ERROR("Protocol version %s is higher than the highest supported "
-                "protocol version %s (consider using the newest beta protocol version).",
-                version.to_string().c_str(),
-                ProtocolVersion::highest_supported(version.is_dse()).to_string().c_str());
-      return CASS_ERROR_LIB_BAD_PARAMS;
-    }
-    cluster->config().set_protocol_version(version);
-    return CASS_OK;
+  } else if (version > ProtocolVersion::highest_supported(version.is_dse())) {
+    LOG_ERROR("Protocol version %s is higher than the highest supported "
+              "protocol version %s",
+              version.to_string().c_str(),
+              ProtocolVersion::highest_supported(version.is_dse()).to_string().c_str());
+    return CASS_ERROR_LIB_BAD_PARAMS;
   }
+  cluster->config().set_protocol_version(version);
+  return CASS_OK;
 }
 
 CassError cass_cluster_set_use_beta_protocol_version(CassCluster* cluster, cass_bool_t enable) {
-  cluster->config().set_use_beta_protocol_version(enable == cass_true);
-  cluster->config().set_protocol_version(enable ? ProtocolVersion::newest_beta()
-                                                : ProtocolVersion::highest_supported());
+  if (enable) {
+    LOG_WARN("There is no beta protocol version, so this setting has no effect. "
+             "Use cass_cluster_set_protocol_version() for protocol version v5.");
+  }
   return CASS_OK;
 }
 

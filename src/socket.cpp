@@ -17,6 +17,7 @@
 #include "socket.hpp"
 
 #include "logger.hpp"
+#include "segment.hpp"
 
 #define SSL_READ_SIZE 8192
 #define SSL_WRITE_SIZE 8192
@@ -41,6 +42,8 @@ public:
 size_t SocketWrite::flush() {
   size_t total = 0;
   if (!is_flushed_ && !buffers_.empty()) {
+    maybe_encode_segments();
+
     UvBufVec bufs;
 
     bufs.reserve(buffers_.size());
@@ -92,6 +95,8 @@ private:
 size_t SslSocketWrite::flush() {
   size_t total = 0;
   if (!is_flushed_ && !buffers_.empty()) {
+    maybe_encode_segments();
+
     rb::RingBuffer::Position prev_pos = ssl_session_->outgoing().write_position();
 
     encrypt();
@@ -221,8 +226,18 @@ int32_t SocketWriteBase::write(SocketRequest* request) {
   }
 
   requests_.push_back(request);
+  if (socket_->uses_segments_) message_sizes_.push_back(request_size);
 
   return request_size;
+}
+
+void SocketWriteBase::maybe_encode_segments() {
+  if (!socket_->uses_segments_) return;
+
+  assert(message_sizes_.size() == requests_.size());
+  BufferVec segments;
+  encode_segments(buffers_, message_sizes_, &segments);
+  buffers_.swap(segments);
 }
 
 void SocketWriteBase::on_write(uv_write_t* req, int status) {
@@ -262,6 +277,7 @@ void SocketWriteBase::handle_write(uv_write_t* req, int status) {
 
 Socket::Socket(const Address& address, size_t max_reusable_write_objects)
     : handler_generation_(0)
+    , uses_segments_(false)
     , is_defunct_(false)
     , max_reusable_write_objects_(max_reusable_write_objects)
     , address_(address) {

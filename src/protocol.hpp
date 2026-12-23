@@ -62,13 +62,6 @@ public:
    */
   static ProtocolVersion highest_supported(bool is_dse = true);
 
-  /**
-   * Returns the newest supported beta protocol version.
-   *
-   * @return The newest beta protocol version.
-   */
-  static ProtocolVersion newest_beta();
-
 public:
   /**
    * Get the raw value for the protocol version.
@@ -78,10 +71,7 @@ public:
   int value() const;
 
   /**
-   * Check to see if the protocol version's value is valid. Beta versions
-   * are valid but will return false. Use `is_beta()` for beta versions.
-   *
-   * @see is_beta()
+   * Check to see if the protocol version's value is valid.
    *
    * @return true if valid, otherwise false.
    */
@@ -93,13 +83,6 @@ public:
    * @return true if DSE, otherwise false;
    */
   bool is_dse() const;
-
-  /**
-   * Check to see if the protocol version is a beta version.
-   *
-   * @return true if a beta version, otherwise false.
-   */
-  bool is_beta() const;
 
   /**
    * Returns the string representation for the protocol version.
@@ -132,6 +115,14 @@ public:
    * @return true if supported, otherwise false.
    */
   bool supports_result_metadata_id() const;
+
+  /**
+   * Check to see if messages are wrapped in segments with the current protocol
+   * version.
+   *
+   * @return true if supported, otherwise false.
+   */
+  bool supports_segments() const;
 
 public:
   bool operator<(ProtocolVersion version) const { return value_ < version.value_; }

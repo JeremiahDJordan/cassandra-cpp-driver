@@ -200,6 +200,24 @@ cass_cluster_set_blacklist_dc_filtering(cluster, "");
 cass_cluster_free(cluster);
 ```
 
+## Protocol Version
+
+The driver uses protocol version v4 with Apache Cassandra by default. Protocol
+version v5 is supported by Cassandra 4.0 and later. It adds checksums to the
+data that's sent over the network, supports setting the keyspace of a query, and
+keeps the result metadata of prepared statements up to date when the schema
+changes.
+
+```c
+CassCluster* cluster = cass_cluster_new();
+
+cass_cluster_set_protocol_version(cluster, CASS_PROTOCOL_VERSION_V5);
+
+/* ... */
+
+cass_cluster_free(cluster);
+```
+
 ## Speculative Execution
 
 For certain applications it is of the utmost importance to minimize latency.

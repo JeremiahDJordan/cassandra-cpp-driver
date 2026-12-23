@@ -123,6 +123,11 @@ public:
    */
   ReadBufferCache* read_buffers() { return &read_buffers_; }
 
+  /**
+   * Get the buffers that the connections with segments (protocol v5) use for reading.
+   */
+  ReadBufferCache* segment_buffers() { return &segment_buffers_; }
+
 protected:
   /**
    * A callback that's run before the event loop is run.
@@ -177,6 +182,7 @@ private:
   uint64_t io_time_elapsed_;
 
   ReadBufferCache read_buffers_;
+  ReadBufferCache segment_buffers_;
 
   String name_;
 };

@@ -79,8 +79,14 @@ private:
 
 class ResponseMessage : public Allocated {
 public:
-  ResponseMessage()
-      : version_(0)
+  /**
+   * Constructor.
+   *
+   * @param uses_segments true if the message is received in segments (protocol v5).
+   */
+  explicit ResponseMessage(bool uses_segments = false)
+      : uses_segments_(uses_segments)
+      , version_(0)
       , flags_(0)
       , stream_(0)
       , opcode_(0)
@@ -103,6 +109,8 @@ public:
 
   bool is_body_ready() const { return is_body_ready_; }
 
+  bool is_started() const { return received_ > 0; }
+
   /**
    * Get the remaining unread portion of the response body.
    *
@@ -112,12 +120,20 @@ public:
    */
   size_t remaining_body(char** pos) const;
 
+  /**
+   * Get the number of bytes of the header that haven't been received yet (protocol v3 or later).
+   */
+  size_t remaining_header() const {
+    return is_header_received_ ? 0 : CASS_HEADER_SIZE_V3 - received_;
+  }
+
   ssize_t decode(const char* input, size_t size);
 
 private:
   bool allocate_body(int8_t opcode);
 
 private:
+  const bool uses_segments_;
   uint8_t version_;
   uint8_t flags_;
   int16_t stream_;

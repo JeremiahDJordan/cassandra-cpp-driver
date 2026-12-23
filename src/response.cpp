@@ -24,6 +24,7 @@
 #include "logger.hpp"
 #include "ready_response.hpp"
 #include "result_response.hpp"
+#include "segment.hpp"
 #include "supported_response.hpp"
 
 #include <cstring>
@@ -127,6 +128,10 @@ ssize_t ResponseMessage::decode(const char* input, size_t size) {
       } else {
         header_size_ = CASS_HEADER_SIZE_V1_AND_V2;
       }
+      if (uses_segments_ && version_ != CASS_PROTOCOL_VERSION_V5) {
+        LOG_ERROR("Invalid protocol version of a message in a segment: %d", version_);
+        return -1;
+      }
     }
 
     if (received_ >= header_size_) {
@@ -161,7 +166,9 @@ ssize_t ResponseMessage::decode(const char* input, size_t size) {
         return -1;
       }
 
-      response_body_->set_buffer(length_);
+      // The payloads of a split message are read together with the bytes that follow them.
+      response_body_->set_buffer(static_cast<size_t>(length_) +
+                                 (uses_segments_ ? CASS_SEGMENT_EXTRA_SIZE : 0));
       body_buffer_pos_ = response_body_->data();
     } else {
       // We haven't received all the data for the header. We consume the

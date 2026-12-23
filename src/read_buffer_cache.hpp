@@ -33,7 +33,13 @@ namespace datastax { namespace internal { namespace core {
  */
 class ReadBufferCache : public Allocated {
 public:
-  ReadBufferCache() {}
+  /**
+   * Constructor
+   *
+   * @param buffer_size The size of the cached buffers.
+   */
+  explicit ReadBufferCache(size_t buffer_size = 64 * 1024)
+      : buffer_size_(buffer_size) {}
   ~ReadBufferCache();
 
   /**
@@ -57,6 +63,7 @@ public:
   size_t size() const { return buffers_.size(); }
 
 private:
+  const size_t buffer_size_;
   Vector<uv_buf_t> buffers_;
 
 private:

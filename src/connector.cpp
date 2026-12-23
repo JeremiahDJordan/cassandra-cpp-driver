@@ -92,6 +92,7 @@ void StartupCallback::on_internal_set(ResponseMessage* response) {
     case CQL_OPCODE_AUTHENTICATE: {
       AuthenticateResponse* auth =
           static_cast<AuthenticateResponse*>(response->response_body().get());
+      connector_->maybe_start_segments();
       connector_->on_authenticate(auth->class_name());
       break;
     }
@@ -109,6 +110,7 @@ void StartupCallback::on_internal_set(ResponseMessage* response) {
       break;
 
     case CQL_OPCODE_READY:
+      connector_->maybe_start_segments();
       connector_->on_ready_or_register_for_events();
       break;
 
@@ -255,6 +257,13 @@ void Connector::on_error(ConnectionError code, const String& message) {
     error_code_ = code;
     if (connection_) connection_->defunct();
     finish();
+  }
+}
+
+void Connector::maybe_start_segments() {
+  if (protocol_version_.supports_segments()) {
+    EventLoop* event_loop = static_cast<EventLoop*>(loop_->data);
+    connection_->start_segments(event_loop ? event_loop->segment_buffers() : NULL);
   }
 }
 
