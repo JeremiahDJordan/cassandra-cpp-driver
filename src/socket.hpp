@@ -337,8 +337,15 @@ public:
   /**
    * Write all following requests in segments (protocol v5). There must be no requests that haven't
    * been flushed.
+   *
+   * @param use_lz4 true to compress the segments.
    */
-  void start_segments() { uses_segments_ = true; }
+  void start_segments(bool use_lz4) {
+    uses_segments_ = true;
+    uses_lz4_ = use_lz4;
+  }
+
+  bool uses_lz4() const { return uses_lz4_; }
 
   /**
    * Determine if the socket is closing.
@@ -393,6 +400,7 @@ private:
   SocketWriteVec free_writes_;
 
   bool uses_segments_;
+  bool uses_lz4_;
   bool is_defunct_;
   size_t max_reusable_write_objects_;
 

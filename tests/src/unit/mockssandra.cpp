@@ -1362,6 +1362,10 @@ Action::Builder& Action::Builder::auth_success(const String& token) {
 
 Action::Builder& Action::Builder::supported() { return execute(new SendSupported()); }
 
+Action::Builder& Action::Builder::supported_lz4(const String& name) {
+  return execute(new SendSupportedLz4(name));
+}
+
 Action::Builder& Action::Builder::up_event(const Address& address) {
   return execute(new SendUpEvent(address));
 }
@@ -1555,6 +1559,15 @@ void SendAuthSuccess::on_run(Request* request) const {
 void SendSupported::on_run(Request* request) const {
   String body;
   encode_uint16(0, &body);
+  request->write(OPCODE_SUPPORTED, body);
+}
+
+void SendSupportedLz4::on_run(Request* request) const {
+  Map<String, Vector<String> > options;
+  options["COMPRESSION"].push_back("snappy");
+  options["COMPRESSION"].push_back(name);
+  String body;
+  encode_string_map(options, &body);
   request->write(OPCODE_SUPPORTED, body);
 }
 
@@ -2110,8 +2123,15 @@ bool ClientConnection::on_payload(const char* payload, size_t size, bool is_self
   return true;
 }
 
+bool ClientConnection::uses_lz4() const {
+  for (Options::const_iterator it = options_.begin(), end = options_.end(); it != end; ++it) {
+    if (it->first == "COMPRESSION") return it->second == "lz4";
+  }
+  return false;
+}
+
 void ClientConnection::start_segments() {
-  segment_reader_.reset(new SegmentReader(this, &segment_buffers_));
+  segment_reader_.reset(new SegmentReader(this, &segment_buffers_, uses_lz4()));
 }
 
 void ClientConnection::write_message(const String& message) {
@@ -2122,7 +2142,7 @@ void ClientConnection::write_message(const String& message) {
 
   BufferVec segments;
   encode_segments(BufferVec(1, Buffer(message.data(), message.size())),
-                  Vector<size_t>(1, message.size()), &segments);
+                  Vector<size_t>(1, message.size()), uses_lz4(), &segments);
   write(segments[0].data(), segments[0].size());
 }
 

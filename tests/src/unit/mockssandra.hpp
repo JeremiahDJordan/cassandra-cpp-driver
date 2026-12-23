@@ -603,6 +603,7 @@ struct Action {
     Builder& auth_challenge(const String& token);
     Builder& auth_success(const String& token = "");
     Builder& supported();
+    Builder& supported_lz4(const String& name = "lz4");
     Builder& up_event(const Address& address);
 
     Builder& void_result();
@@ -796,6 +797,13 @@ struct SendAuthSuccess : public Action {
 
 struct SendSupported : public Action {
   virtual void on_run(Request* request) const;
+};
+
+struct SendSupportedLz4 : public Action {
+  SendSupportedLz4(const String& name)
+      : name(name) {}
+  virtual void on_run(Request* request) const;
+  String name;
 };
 
 struct SendUpEvent : public Action {
@@ -1031,6 +1039,7 @@ public:
   bool is_registered_for_events() const { return is_registered_for_events_; }
   void set_registered_for_events() { is_registered_for_events_ = true; }
   const Options& options() const { return options_; }
+  bool uses_lz4() const;
   void set_options(const Options& options) { options_ = options; }
 
   const String& keyspace() const { return keyspace_; }

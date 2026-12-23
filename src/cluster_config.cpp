@@ -18,6 +18,8 @@
 
 #include "cluster_config.hpp"
 
+#include "driver_config.hpp"
+
 using namespace datastax;
 using namespace datastax::internal;
 using namespace datastax::internal::core;
@@ -486,6 +488,20 @@ CassError cass_cluster_set_local_address_n(CassCluster* cluster, const char* nam
 
 CassError cass_cluster_set_no_compact(CassCluster* cluster, cass_bool_t enabled) {
   cluster->config().set_no_compact(enabled == cass_true);
+  return CASS_OK;
+}
+
+CassError cass_cluster_set_compression(CassCluster* cluster, CassCompressionType compression) {
+  if (compression != CASS_COMPRESSION_NONE && compression != CASS_COMPRESSION_LZ4) {
+    return CASS_ERROR_LIB_BAD_PARAMS;
+  }
+#if !defined(HAVE_LZ4)
+  if (compression == CASS_COMPRESSION_LZ4) {
+    LOG_ERROR("The driver was built without LZ4 (CASS_USE_LZ4)");
+    return CASS_ERROR_LIB_NOT_IMPLEMENTED;
+  }
+#endif
+  cluster->config().set_compression(compression);
   return CASS_OK;
 }
 

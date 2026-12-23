@@ -43,6 +43,9 @@ int StartupRequest::encode(ProtocolVersion version, RequestCallback* callback,
   if (no_compact_enabled_ && version != CASS_PROTOCOL_VERSION_V5) {
     options["NO_COMPACT"] = "true";
   }
+  if (use_lz4_) {
+    options["COMPRESSION"] = "lz4";
+  }
 
   for (OptionsMap::const_iterator it = options.begin(), end = options.end(); it != end; ++it) {
     length += sizeof(uint16_t) + it->first.size();

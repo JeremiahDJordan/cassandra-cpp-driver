@@ -140,6 +140,27 @@ if(CASS_USE_ZLIB)
 endif()
 
 #------------------------
+# LZ4
+#------------------------
+
+if(CASS_USE_LZ4)
+  # Setup the root directory for LZ4
+  set(_LZ4_ROOT_PATHS "${PROJECT_SOURCE_DIR}/lib/lz4/" ${LZ4_ROOT_DIR} $ENV{LZ4_ROOT_DIR})
+
+  # Ensure LZ4 was found (assign LZ4 include/libraries or present error)
+  find_path(LZ4_INCLUDE_DIR NAMES lz4.h HINTS ${_LZ4_ROOT_PATHS} PATH_SUFFIXES include)
+  find_library(LZ4_LIBRARY NAMES lz4 liblz4 HINTS ${_LZ4_ROOT_PATHS}
+    PATH_SUFFIXES lib/${CMAKE_LIBRARY_ARCHITECTURE} lib64 lib)
+  if(NOT LZ4_INCLUDE_DIR OR NOT LZ4_LIBRARY)
+    message(FATAL_ERROR "Unable to Locate LZ4: Ensure LZ4 is installed or set the path to its root folder in LZ4_ROOT_DIR")
+  endif()
+
+  # Assign LZ4 properties
+  set(CASS_INCLUDES ${CASS_INCLUDES} ${LZ4_INCLUDE_DIR})
+  set(CASS_LIBS ${CASS_LIBS} ${LZ4_LIBRARY})
+endif()
+
+#------------------------
 # Kerberos
 #------------------------
 

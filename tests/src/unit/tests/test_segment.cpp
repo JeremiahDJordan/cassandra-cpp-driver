@@ -18,6 +18,7 @@
 
 #include <gtest/gtest.h>
 
+#include "driver_config.hpp"
 #include "segment.hpp"
 #include "string.hpp"
 
@@ -35,7 +36,7 @@ static String payload(size_t size) {
   return result;
 }
 
-static String encode(const Vector<String>& messages) {
+static String encode(const Vector<String>& messages, bool use_lz4 = false) {
   BufferVec bufs;
   Vector<size_t> sizes;
   for (Vector<String>::const_iterator it = messages.begin(), end = messages.end(); it != end;
@@ -47,12 +48,12 @@ static String encode(const Vector<String>& messages) {
     sizes.push_back(it->size());
   }
   BufferVec segments;
-  encode_segments(bufs, sizes, &segments);
+  encode_segments(bufs, sizes, use_lz4, &segments);
   EXPECT_EQ(segments.size(), 1u);
   return String(segments[0].data(), segments[0].size());
 }
 
-static void append(String* output, uint32_t value, size_t size) { // Little-endian
+static void append(String* output, uint64_t value, size_t size) { // Little-endian
   for (size_t i = 0; i < size; ++i) {
     output->push_back(static_cast<char>(value >> (8 * i)));
   }
@@ -252,17 +253,130 @@ TEST(SegmentUnitTest, SplitMessageWithSmallSegments) {
   }
 }
 
-TEST(SegmentUnitTest, DamagedSegments) {
-  const String valid(encode(payload(30)));
+static void check_damaged_segments(const String& valid, bool use_lz4) {
   for (size_t i = 0; i < valid.size() * 8; ++i) {
     String damaged(valid);
     damaged[i / 8] ^= 1 << (i % 8);
     for (size_t read_size = 1; read_size <= valid.size(); read_size += valid.size() - 1) {
       TestSegmentHandler handler(0);
       ReadBufferCache buffers;
-      SegmentReader reader(&handler, &buffers);
+      SegmentReader reader(&handler, &buffers, use_lz4);
       EXPECT_FALSE(read(&reader, damaged, read_size, false)) << "Bit " << i;
       EXPECT_EQ(handler.count(), 0);
     }
   }
 }
+
+TEST(SegmentUnitTest, DamagedSegments) { check_damaged_segments(encode(payload(30)), false); }
+
+#if defined(HAVE_LZ4)
+static String lz4_segment(const String& payload, uint64_t uncompressed_size,
+                          bool is_self_contained) {
+  String result;
+  append(&result, payload.size() | uncompressed_size << 17 | uint64_t(is_self_contained) << 34, 5);
+  append(&result, segment_crc24(result.data(), 5), 3);
+  result.append(payload);
+  append(&result, segment_crc32(payload.data(), payload.size()), CASS_SEGMENT_TRAILER_SIZE);
+  return result;
+}
+
+static String repeated_payload(size_t size) {
+  String result(size, 0);
+  for (size_t i = 0; i < size; ++i) {
+    result[i] = 'a' + i % 3;
+  }
+  return result;
+}
+
+TEST(SegmentUnitTest, Lz4ReferenceValues) {
+  // Made by FrameEncoderLZ4 of Apache Cassandra 4.1.12
+  const String small("\x0D\x00\x00\x00\x04\x20\xB6\x9C"
+                     "\x00\x03\x07\x0B\x0F\x13\x17\x1B\x1F\x22\x26\x2A\x2E\xBC\x83\x3B\xB1",
+                     25);
+  const String compressed("\x0D\x00\xC8\x00\x04\x1C\x91\x37"
+                          "\x3F\x61\x62\x63\x03\x00\x49\x50\x63\x61\x62\x63\x61\x1A\xED\x55\xB1",
+                          25);
+  const String split("\x0E\x00\x58\x02\x00\x34\xF0\x93"
+                     "\x3F\x61\x62\x63\x03\x00\xFF\x12\x50\x62\x63\x61\x62\x63\x93\x27\x3C\x6D",
+                     26);
+  EXPECT_TRUE(encode(Vector<String>(1, payload(13)), true) == small);
+
+  const String input(small + compressed + split + split);
+  for (size_t read_size = 1; read_size <= input.size(); ++read_size) {
+    TestSegmentHandler handler(600);
+    ReadBufferCache buffers;
+    SegmentReader reader(&handler, &buffers, true);
+    ASSERT_TRUE(read(&reader, input, read_size, true));
+    EXPECT_TRUE(handler.messages() == payload(13) + repeated_payload(100));
+    EXPECT_TRUE(handler.split_message() == repeated_payload(300) + repeated_payload(300));
+  }
+}
+
+TEST(SegmentUnitTest, Lz4DamagedSegments) {
+  check_damaged_segments(encode(Vector<String>(1, repeated_payload(100)), true), true);
+}
+
+TEST(SegmentUnitTest, Lz4ReadsOfAnySize) {
+  String random(300000, 0); // It can't be compressed
+  uint32_t value = 1;
+  for (size_t i = 0; i < random.size(); ++i) {
+    value = value * 1664525 + 1013904223;
+    random[i] = static_cast<char>(value >> 24);
+  }
+
+  const String large[] = { repeated_payload(300000), random,
+                           repeated_payload(150000) + random.substr(0, 150000) };
+  for (size_t i = 0; i < sizeof(large) / sizeof(large[0]); ++i) {
+    Vector<String> messages;
+    messages.push_back(repeated_payload(50));
+    messages.push_back(large[i]);
+    messages.push_back(payload(50));
+    const String input(encode(messages, true));
+    EXPECT_LE(input.size(), 300000u + 2 * 50u + 5 * 12u);
+    if (i == 0) {
+      EXPECT_LT(input.size(), 5000u);
+    }
+
+    const size_t read_sizes[] = { 1, 7, 13, 1000, 65536, 131071, 131083, 400000 };
+    for (size_t j = 0; j < sizeof(read_sizes) / sizeof(read_sizes[0]); ++j) {
+      for (int is_direct = 0; is_direct < 2; ++is_direct) {
+        TestSegmentHandler handler(large[i].size());
+        ReadBufferCache buffers;
+        SegmentReader reader(&handler, &buffers, true);
+        ASSERT_TRUE(read(&reader, input, read_sizes[j], is_direct == 1));
+        EXPECT_TRUE(handler.messages() == messages[0] + messages[2]);
+        EXPECT_TRUE(handler.split_message() == large[i]);
+      }
+    }
+  }
+}
+
+TEST(SegmentUnitTest, Lz4InvalidPayloads) {
+  const String block("\x3F\x61\x62\x63\x03\x00\x49\x50\x63\x61\x62\x63\x61", 13);
+  struct {
+    String block;
+    size_t size;
+    bool is_valid;
+  } payloads[] = {
+    { block, 100, true },
+    { block, 99, false },
+    { block, 101, false },
+    { block, 131071, false },
+    { block.substr(0, 12), 100, false },
+    { String(), 100, false },
+    { String(20, '\xFF'), 100, false },
+    { String("\x3F\x61\x62\x63\xFF\xFF\x49\x50\x63\x61\x62\x63\x61", 13), 100, false }, // Offset
+  };
+
+  for (size_t i = 0; i < sizeof(payloads) / sizeof(payloads[0]); ++i) {
+    for (int is_self_contained = 0; is_self_contained < 2; ++is_self_contained) {
+      TestSegmentHandler handler(1000);
+      ReadBufferCache buffers;
+      SegmentReader reader(&handler, &buffers, true);
+      const String input(lz4_segment(payloads[i].block, payloads[i].size, is_self_contained == 1));
+      EXPECT_EQ(read(&reader, input, input.size(), false), payloads[i].is_valid) << i;
+      EXPECT_EQ(handler.count(), payloads[i].is_valid ? 1 : 0) << i;
+    }
+  }
+}
+#endif

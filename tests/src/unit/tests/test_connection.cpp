@@ -22,6 +22,7 @@
 #include "connector.hpp"
 #include "constants.hpp"
 #include "delayed_connector.hpp"
+#include "driver_config.hpp"
 #include "event_loop.hpp"
 #include "request_callback.hpp"
 #include "result_response.hpp"
@@ -120,6 +121,44 @@ public:
       return result;
     }
   };
+
+  class CheckCompression : public mockssandra::Action {
+  public:
+    CheckCompression(bool is_compressed)
+        : is_compressed_(is_compressed) {}
+
+    virtual void on_run(mockssandra::Request* request) const {
+      EXPECT_EQ(request->client()->uses_lz4(), is_compressed_);
+      run_next(request);
+    }
+
+  private:
+    const bool is_compressed_;
+  };
+
+  void check_lz4(ProtocolVersion version, bool is_supported, bool is_compressed,
+                 bool is_ssl = false) {
+    mockssandra::SimpleRequestHandlerBuilder builder;
+    if (is_supported) builder.on(mockssandra::OPCODE_OPTIONS).supported_lz4();
+    builder.on(mockssandra::OPCODE_QUERY)
+        .execute(new CheckCompression(is_compressed))
+        .execute(new SendResult());
+    mockssandra::SimpleCluster cluster(builder.build());
+    ConnectionSettings settings;
+    if (is_ssl) settings = use_ssl(&cluster);
+    ASSERT_EQ(cluster.start_all(), 0);
+
+    int remaining = -1;
+    settings.compression = CASS_COMPRESSION_LZ4;
+    Connector::Ptr connector(
+        new Connector(Host::Ptr(new Host(Address("127.0.0.1", PORT))), version,
+                      bind_callback(on_connected_request_results, &remaining)));
+    connector->with_settings(settings)->connect(loop());
+
+    uv_run(loop(), UV_RUN_DEFAULT);
+
+    EXPECT_EQ(remaining, 0);
+  }
 
   // Sends a partial response body and closes the connection.
   class SendPartOfResult : public mockssandra::Action {
@@ -422,6 +461,16 @@ TEST_F(ConnectionUnitTest, SslLargeResponsesV5) {
 
   EXPECT_EQ(remaining, 0);
 }
+
+#if defined(HAVE_LZ4)
+TEST_F(ConnectionUnitTest, Lz4) { check_lz4(CASS_PROTOCOL_VERSION_V5, true, true); }
+
+TEST_F(ConnectionUnitTest, SslLz4) { check_lz4(CASS_PROTOCOL_VERSION_V5, true, true, true); }
+
+TEST_F(ConnectionUnitTest, Lz4NotSupported) { check_lz4(CASS_PROTOCOL_VERSION_V5, false, false); }
+
+TEST_F(ConnectionUnitTest, Lz4WithProtocolV4) { check_lz4(CASS_PROTOCOL_VERSION_V4, true, false); }
+#endif
 
 TEST_F(ConnectionUnitTest, AuthV5) {
   mockssandra::SimpleCluster cluster(auth());

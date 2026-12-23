@@ -30,12 +30,13 @@ namespace datastax { namespace internal { namespace core {
 class StartupRequest : public Request {
 public:
   StartupRequest(const String& application_name, const String& application_version,
-                 const String& client_id, bool no_compact_enabled)
+                 const String& client_id, bool no_compact_enabled, bool use_lz4)
       : Request(CQL_OPCODE_STARTUP)
       , application_name_(application_name)
       , application_version_(application_version)
       , client_id_(client_id)
-      , no_compact_enabled_(no_compact_enabled) {}
+      , no_compact_enabled_(no_compact_enabled)
+      , use_lz4_(use_lz4) {}
 
   const String& application_name() const { return application_name_; }
   const String& application_version() const { return application_version_; }
@@ -52,6 +53,7 @@ private:
   String application_version_;
   String client_id_;
   bool no_compact_enabled_;
+  bool use_lz4_;
 };
 
 }}} // namespace datastax::internal::core

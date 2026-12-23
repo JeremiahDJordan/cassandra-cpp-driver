@@ -638,6 +638,11 @@ typedef enum CassSslTlsVersion_ {
   CASS_SSL_VERSION_TLS1_3 = 0x03
 } CassSslTlsVersion;
 
+typedef enum CassCompressionType_ {
+  CASS_COMPRESSION_NONE = 0x00,
+  CASS_COMPRESSION_LZ4  = 0x01
+} CassCompressionType;
+
 typedef enum CassProtocolVersion_ {
   CASS_PROTOCOL_VERSION_V1    = 0x01, /**< Deprecated */
   CASS_PROTOCOL_VERSION_V2    = 0x02, /**< Deprecated */
@@ -2771,6 +2776,32 @@ cass_cluster_set_prepare_on_up_or_add_host(CassCluster* cluster,
 CASS_EXPORT CassError
 cass_cluster_set_no_compact(CassCluster* cluster,
                             cass_bool_t enabled);
+
+/**
+ * Sets the compression of requests and responses. It saves network traffic, but needs
+ * more CPU time in the client and in the server.
+ *
+ * It's only used with protocol version v5 (CASS_PROTOCOL_VERSION_V5) and with hosts that
+ * support it. Each connection negotiates it, so connections to other hosts aren't compressed.
+ *
+ * <b>Default:</b> CASS_COMPRESSION_NONE
+ *
+ * <b>Note:</b> CASS_COMPRESSION_LZ4 requires a driver that was built with CASS_USE_LZ4.
+ *
+ * @cassandra{4.0+}
+ *
+ * @public @memberof CassCluster
+ *
+ * @param[in] cluster
+ * @param[in] compression
+ * @return CASS_OK if successful, CASS_ERROR_LIB_BAD_PARAMS if the compression type isn't
+ * valid, or CASS_ERROR_LIB_NOT_IMPLEMENTED if the driver was built without LZ4.
+ *
+ * @see cass_cluster_set_protocol_version()
+ */
+CASS_EXPORT CassError
+cass_cluster_set_compression(CassCluster* cluster,
+                             CassCompressionType compression);
 
 /**
  * Sets a callback for handling host state changes in the cluster.

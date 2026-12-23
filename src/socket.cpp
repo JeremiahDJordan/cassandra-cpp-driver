@@ -236,7 +236,7 @@ void SocketWriteBase::maybe_encode_segments() {
 
   assert(message_sizes_.size() == requests_.size());
   BufferVec segments;
-  encode_segments(buffers_, message_sizes_, &segments);
+  encode_segments(buffers_, message_sizes_, socket_->uses_lz4_, &segments);
   buffers_.swap(segments);
 }
 
@@ -278,6 +278,7 @@ void SocketWriteBase::handle_write(uv_write_t* req, int status) {
 Socket::Socket(const Address& address, size_t max_reusable_write_objects)
     : handler_generation_(0)
     , uses_segments_(false)
+    , uses_lz4_(false)
     , is_defunct_(false)
     , max_reusable_write_objects_(max_reusable_write_objects)
     , address_(address) {

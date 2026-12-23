@@ -202,12 +202,12 @@ void Connection::set_listener(ConnectionListener* listener) {
   listener_ = listener ? listener : &nop_listener__;
 }
 
-void Connection::start_segments(ReadBufferCache* buffers) {
+void Connection::start_segments(bool use_lz4, ReadBufferCache* buffers) {
   if (segment_reader_) return;
   used_segment_buffers_ = buffers ? buffers : &segment_buffers_;
-  segment_reader_.reset(new SegmentReader(this, used_segment_buffers_));
+  segment_reader_.reset(new SegmentReader(this, used_segment_buffers_, use_lz4));
   response_.reset(new ResponseMessage(true));
-  socket_->start_segments();
+  socket_->start_segments(use_lz4);
 }
 
 void Connection::start_heartbeats() {

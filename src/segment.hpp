@@ -33,16 +33,23 @@
 // where:
 // <header> is a [3 byte little-endian integer] with the length of the payload (17 bits) and a flag
 // that's set if the payload only has complete messages (1 bit)
+//
+// If the connection uses LZ4 the format is:
+// <header><header crc24><payload><payload crc32>
+// where:
+// <header> is a [5 byte little-endian integer] with the length of the payload (17 bits), its length
+// before it was compressed (17 bits, 0 if it isn't compressed) and the flag (1 bit)
 #define CASS_SEGMENT_HEADER_SIZE 6
+#define CASS_SEGMENT_LZ4_HEADER_SIZE 8
 #define CASS_SEGMENT_TRAILER_SIZE 4
 #define CASS_SEGMENT_MAX_PAYLOAD_SIZE 131071
 
 // The bytes that can be read behind a payload in the body of a split message
-#define CASS_SEGMENT_EXTRA_SIZE (CASS_SEGMENT_TRAILER_SIZE + CASS_SEGMENT_HEADER_SIZE)
+#define CASS_SEGMENT_EXTRA_SIZE (CASS_SEGMENT_TRAILER_SIZE + CASS_SEGMENT_LZ4_HEADER_SIZE)
 
 // Enough for a whole segment with the headers before and after it
 #define CASS_SEGMENT_BUFFER_SIZE \
-  (CASS_SEGMENT_HEADER_SIZE + CASS_SEGMENT_MAX_PAYLOAD_SIZE + CASS_SEGMENT_EXTRA_SIZE)
+  (CASS_SEGMENT_LZ4_HEADER_SIZE + CASS_SEGMENT_MAX_PAYLOAD_SIZE + CASS_SEGMENT_EXTRA_SIZE)
 
 namespace datastax { namespace internal { namespace core {
 
@@ -55,9 +62,12 @@ uint32_t segment_crc32(const char* data, size_t size);
  *
  * @param bufs The buffers of the messages.
  * @param sizes The size of each message.
+ * @param use_lz4 true to use the format with LZ4. A payload that doesn't get smaller isn't
+ * compressed.
  * @param output The segments are added to it, in a single buffer if a socket can write its size.
  */
-void encode_segments(const BufferVec& bufs, const Vector<size_t>& sizes, BufferVec* output);
+void encode_segments(const BufferVec& bufs, const Vector<size_t>& sizes, bool use_lz4,
+                     BufferVec* output);
 
 /**
  * Handles the payloads of segments after their checksums have been verified.
@@ -80,7 +90,7 @@ public:
    * Handle a payload.
    *
    * @param payload The payload. It's at the position returned by split_payload() if that wasn't
-   * NULL and the payload wasn't received with a single read.
+   * NULL and the payload was compressed or wasn't received with a single read.
    * @param size The size of the payload.
    * @param is_self_contained true if the payload only has complete messages.
    * @return false if the payload is invalid or the connection is closing.
@@ -93,12 +103,14 @@ public:
  */
 class SegmentReader : public Allocated {
 public:
-  SegmentReader(SegmentHandler* handler, ReadBufferCache* buffers)
+  SegmentReader(SegmentHandler* handler, ReadBufferCache* buffers, bool use_lz4 = false)
       : handler_(handler)
       , buffers_(buffers)
+      , full_header_size_(use_lz4 ? CASS_SEGMENT_LZ4_HEADER_SIZE : CASS_SEGMENT_HEADER_SIZE)
       , header_size_(0)
       , is_header_decoded_(false)
       , payload_size_(0)
+      , uncompressed_size_(0)
       , is_self_contained_(false)
       , received_(0)
       , extra_size_(0)
@@ -134,15 +146,18 @@ private:
   void read_header(const char** input, size_t* size);
   bool decode_header();
   bool decode_payload(const char* data);
+  bool decompress_payload(const char* data);
 
 private:
   SegmentHandler* const handler_;
   ReadBufferCache* const buffers_;
+  const size_t full_header_size_;
 
-  char header_[CASS_SEGMENT_HEADER_SIZE];
+  char header_[CASS_SEGMENT_LZ4_HEADER_SIZE];
   size_t header_size_;
   bool is_header_decoded_;
   size_t payload_size_;
+  size_t uncompressed_size_; // It's 0 if the payload isn't compressed
   bool is_self_contained_;
 
   size_t received_;   // Bytes of the payload and the trailer
