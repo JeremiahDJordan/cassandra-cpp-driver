@@ -217,6 +217,39 @@ TEST_F(ResponseLengthsUnitTest, FunctionFailure) {
             cass_error_result_arg_type(error, 1, &arg_type, &arg_type_length));
 }
 
+TEST_F(ResponseLengthsUnitTest, Prepared) {
+  const String prepared(int32(CASS_RESULT_KIND_PREPARED) + string("id"));
+  const String global(int32(CASS_RESULT_FLAG_GLOBAL_TABLESPEC) + int32(1));
+  const String column(string("keyspace") + string("table") + string("column") +
+                      uint16(CASS_VALUE_TYPE_INT));
+  const String no_metadata(int32(CASS_RESULT_FLAG_NO_METADATA) + int32(0));
+
+  ResultResponse::Ptr result(
+      decode_result(prepared + global + int32(1) + uint16(0) + column + no_metadata));
+  ASSERT_TRUE(result);
+  ASSERT_EQ(1u, result->pk_indices().size());
+
+  // Index of a column that doesn't exist
+  EXPECT_FALSE(decode_result(prepared + global + int32(1) + uint16(1) + column + no_metadata));
+  EXPECT_FALSE(decode_result(prepared + global + int32(-1) + column + no_metadata));
+
+  // Without an ID
+  EXPECT_FALSE(decode_result(int32(CASS_RESULT_KIND_PREPARED) + string("") + global + int32(0) +
+                             column + no_metadata));
+
+  // No metadata for the parameters
+  EXPECT_FALSE(decode_result(prepared + no_metadata + int32(0) + no_metadata));
+}
+
+TEST_F(ResponseLengthsUnitTest, ColumnNameOfVoidResult) {
+  ResultResponse::Ptr result(decode_result(int32(CASS_RESULT_KIND_VOID)));
+  ASSERT_TRUE(result);
+  const char* name;
+  size_t name_length;
+  EXPECT_EQ(CASS_ERROR_LIB_BAD_PARAMS,
+            cass_result_column_name(CassResult::to(result.get()), 0, &name, &name_length));
+}
+
 TEST_F(ResponseLengthsUnitTest, NoMetadata) {
   ResultResponse::Ptr result(decode_result(int32(CASS_RESULT_KIND_ROWS) +
                                            int32(CASS_RESULT_FLAG_NO_METADATA) + int32(1) +
