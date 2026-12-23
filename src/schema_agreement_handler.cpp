@@ -53,7 +53,7 @@ bool SchemaAgreementHandler::on_set(const ChainedRequestCallback::Ptr& callback)
     const Row* row = &local_result->first_row();
 
     const Value* v = row->get_by_name("schema_version");
-    if (!v->is_null()) {
+    if (v != NULL && !v->is_null()) {
       current_version = v->to_string_ref();
     }
   } else {
@@ -71,7 +71,8 @@ bool SchemaAgreementHandler::on_set(const ChainedRequestCallback::Ptr& callback)
 
       if (is_valid_address && listener_->on_is_host_up(address)) {
         const Value* v = row->get_by_name("schema_version");
-        if (!row->get_by_name("rpc_address")->is_null() && !v->is_null()) {
+        const Value* rpc_address = row->get_by_name("rpc_address");
+        if (rpc_address != NULL && !rpc_address->is_null() && v != NULL && !v->is_null()) {
           StringRef version(v->to_string_ref());
           if (version != current_version) {
             LOG_DEBUG("Schema still not up-to-date on some live nodes. "

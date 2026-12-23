@@ -337,6 +337,8 @@ public:
     input_ = internal::decode_uint16(input_, count);
     remaining_ -= sizeof(uint16_t);
 
+    if (!check_count(count, sizeof(uint16_t), "strings")) return false;
+
     output.clear();
     output.reserve(count);
     for (int i = 0; i < count; ++i) {
@@ -357,6 +359,8 @@ public:
     input_ = internal::decode_uint16(input_, count);
     remaining_ -= sizeof(uint16_t);
 
+    if (!check_count(count, sizeof(uint16_t), "strings")) return false;
+
     output.clear();
     output.reserve(count);
     for (int i = 0; i < count; ++i) {
@@ -374,6 +378,7 @@ public:
     CHECK_REMAINING(total_read, "count of stringlist");
     uint16_t count = 0;
     const char* pos = internal::decode_uint16(input_, count);
+    if (!check_count(count, sizeof(uint16_t), "strings")) return false;
 
     output.clear();
     output.reserve(count);
@@ -538,12 +543,17 @@ public:
     }
     input_ = internal::decode_int32(input_, output_size);
     remaining_ -= sizeof(int32_t);
+    if (output_size < 0) {
+      notify_count_error("failures", output_size);
+      return false;
+    }
 
     // Format: <endpoint><failurecode>
     // where:
     // <endpoint> is a [inetaddr]
     // <failurecode> is a [short]
     if (protocol_version_ >= CASS_PROTOCOL_VERSION_V5) {
+      if (!check_count(output_size, sizeof(uint8_t) + sizeof(uint16_t), "failures")) return false;
       output.reserve(output_size);
       for (int32_t i = 0; i < output_size; ++i) {
         Failure failure;
@@ -557,11 +567,25 @@ public:
     return true;
   }
 
+  // Check that the remaining bytes can contain a number of elements with a minimum size.
+  inline bool check_count(int32_t count, size_t min_size, const char* detail) const {
+    if (count < 0 || static_cast<size_t>(count) > remaining_ / min_size) {
+      notify_count_error(detail, count);
+      return false;
+    }
+    return true;
+  }
+
+  inline bool decode_collection_count(bool is_map, int32_t& output) {
+    return decode_int32(output) &&
+           check_count(output, (is_map ? 2 : 1) * sizeof(int32_t), "collection elements");
+  }
+
   bool decode_write_type(CassWriteType& output);
   bool decode_warnings(WarningVec& output);
 
   Value decode_value(const DataType::ConstPtr& data_type);
-  bool update_value(Value& value);
+  inline bool update_value(Value& value);
 
   bool is_null() const { return input_ == NULL; }
 
@@ -579,6 +603,7 @@ private:
   const char* type_;
 
   void notify_error(const char* detail, size_t bytes) const;
+  void notify_count_error(const char* detail, int32_t count) const;
 };
 
 }}} // namespace datastax::internal::core

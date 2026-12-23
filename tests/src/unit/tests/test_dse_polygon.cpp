@@ -44,6 +44,12 @@ public:
     return CassValue::to(&value);
   }
 
+  const CassValue* to_value(const Bytes& bytes) {
+    value = Value(DataType::ConstPtr(new CustomType(DSE_POLYGON_TYPE)),
+                  Decoder(reinterpret_cast<const char*>(bytes.data()), bytes.size(), 0));
+    return CassValue::to(&value);
+  }
+
   DsePolygon* polygon;
   Value value;
   PolygonIterator iterator;
@@ -55,6 +61,43 @@ TEST_F(PolygonUnitTest, BinaryEmptyRing) {
 
   ASSERT_EQ(CASS_OK, iterator.reset_binary(to_value()));
   ASSERT_EQ(1u, iterator.num_rings());
+
+  cass_uint32_t num_points;
+  cass_double_t x, y;
+  ASSERT_EQ(CASS_OK, iterator.next_num_points(&num_points));
+  ASSERT_EQ(0u, num_points);
+  ASSERT_EQ(CASS_ERROR_LIB_INVALID_STATE, iterator.next_point(&x, &y));
+  ASSERT_EQ(CASS_ERROR_LIB_INVALID_STATE, iterator.next_num_points(&num_points));
+}
+
+TEST_F(PolygonUnitTest, BinaryNoRings) {
+  ASSERT_EQ(CASS_OK, dse_polygon_finish(polygon));
+  ASSERT_EQ(CASS_OK, iterator.reset_binary(to_value()));
+  ASSERT_EQ(0u, iterator.num_rings());
+
+  cass_uint32_t num_points;
+  ASSERT_EQ(CASS_ERROR_LIB_INVALID_STATE, iterator.next_num_points(&num_points));
+}
+
+TEST_F(PolygonUnitTest, BinaryAdditionalBytes) {
+  ASSERT_EQ(CASS_OK, dse_polygon_start_ring(polygon));
+  for (int i = 0; i < 3; ++i) {
+    ASSERT_EQ(CASS_OK, dse_polygon_add_point(polygon, i, i));
+  }
+  ASSERT_EQ(CASS_OK, dse_polygon_finish(polygon));
+
+  Bytes bytes(polygon->bytes());
+  bytes.push_back(0);
+  ASSERT_EQ(CASS_OK, iterator.reset_binary(to_value(bytes)));
+
+  cass_uint32_t num_points;
+  cass_double_t x, y;
+  ASSERT_EQ(CASS_OK, iterator.next_num_points(&num_points));
+  for (int i = 0; i < 3; ++i) {
+    ASSERT_EQ(CASS_OK, iterator.next_point(&x, &y));
+  }
+  ASSERT_EQ(CASS_ERROR_LIB_INVALID_STATE, iterator.next_point(&x, &y));
+  ASSERT_EQ(CASS_ERROR_LIB_INVALID_STATE, iterator.next_num_points(&num_points));
 }
 
 TEST_F(PolygonUnitTest, BinarySingleRing) {
@@ -139,6 +182,23 @@ TEST_F(PolygonUnitTest, BinaryMultipleRings) {
   ASSERT_EQ(CASS_OK, iterator.next_point(&x, &y));
   ASSERT_EQ(12.0, x);
   ASSERT_EQ(13.0, y);
+}
+
+TEST_F(PolygonUnitTest, BinaryNumPoints) {
+  for (int i = 1; i <= 2; ++i) {
+    ASSERT_EQ(CASS_OK, dse_polygon_start_ring(polygon));
+    for (int j = 0; j < 3; ++j) {
+      ASSERT_EQ(CASS_OK, dse_polygon_add_point(polygon, i + 0.1, j + 0.2));
+    }
+  }
+  ASSERT_EQ(CASS_OK, dse_polygon_finish(polygon));
+  ASSERT_EQ(CASS_OK, iterator.reset_binary(to_value()));
+  ASSERT_EQ(2u, iterator.num_rings());
+
+  // 2^31 + 1 points in the first ring
+  Bytes bytes(polygon->bytes());
+  encode(static_cast<cass_uint32_t>(0x80000001), WKB_POLYGON_HEADER_SIZE, bytes);
+  ASSERT_EQ(CASS_ERROR_LIB_NOT_ENOUGH_DATA, iterator.reset_binary(to_value(bytes)));
 }
 
 TEST_F(PolygonUnitTest, TextMissingY) {

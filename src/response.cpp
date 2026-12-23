@@ -150,6 +150,10 @@ ssize_t ResponseMessage::decode(const char* input, size_t size) {
       opcode_ = *(buffer++);
 
       decode_int32(buffer, length_);
+      if (length_ < 0) {
+        LOG_ERROR("Invalid length of response body: %d", length_);
+        return -1;
+      }
 
       is_header_received_ = true;
 
@@ -162,6 +166,10 @@ ssize_t ResponseMessage::decode(const char* input, size_t size) {
       }
 
       response_body_->set_buffer(length_);
+      if (!response_body_->buffer()) {
+        LOG_ERROR("Unable to allocate %d bytes for a response body", length_);
+        return -1;
+      }
       body_buffer_pos_ = response_body_->data();
     } else {
       // We haven't received all the data for the header. We consume the

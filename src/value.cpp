@@ -198,7 +198,8 @@ Value::Value(const DataType::ConstPtr& data_type, Decoder decoder)
     : data_type_(data_type)
     , count_(0)
     , decoder_(decoder)
-    , is_null_(false) {
+    , is_null_(false)
+    , has_count_(has_count(data_type)) {
   assert(!data_type->is_collection());
   if (data_type->is_tuple()) {
     const CompositeType& composite_type = static_cast<const CompositeType&>(*data_type);
@@ -209,21 +210,15 @@ Value::Value(const DataType::ConstPtr& data_type, Decoder decoder)
   }
 }
 
-bool Value::update(const Decoder& decoder) {
-  decoder_ = decoder;
-  is_null_ = decoder_.is_null();
-  if (!is_null_) {
-    if (data_type_->is_collection()) {
-      return decoder_.decode_int32(count_);
-    } else if (data_type_->is_tuple()) {
-      const CompositeType& composite_type = static_cast<const CompositeType&>(*data_type_);
-      count_ = composite_type.types().size();
-    } else if (data_type_->is_user_type()) {
-      const UserType& user_type = static_cast<const UserType&>(*data_type_);
-      count_ = user_type.fields().size();
-    }
-  } else {
-    count_ = 0;
+bool Value::update_count() {
+  if (data_type_->is_collection()) {
+    return decoder_.decode_collection_count(data_type_->is_map(), count_);
+  } else if (data_type_->is_tuple()) {
+    const CompositeType& composite_type = static_cast<const CompositeType&>(*data_type_);
+    count_ = composite_type.types().size();
+  } else if (data_type_->is_user_type()) {
+    const UserType& user_type = static_cast<const UserType&>(*data_type_);
+    count_ = user_type.fields().size();
   }
   return true;
 }
@@ -231,18 +226,14 @@ bool Value::update(const Decoder& decoder) {
 bool Value::as_bool() const {
   assert(!is_null() && value_type() == CASS_VALUE_TYPE_BOOLEAN);
   bool value = false;
-  bool result = decoder_.as_bool(&value);
-  UNUSED_(result);
-  assert(result);
+  decoder_.as_bool(&value);
   return value;
 }
 
 int32_t Value::as_int32() const {
   assert(!is_null() && value_type() == CASS_VALUE_TYPE_INT);
   int32_t value = 0;
-  bool result = decoder_.as_int32(&value);
-  UNUSED_(result);
-  assert(result);
+  decoder_.as_int32(&value);
   return value;
 }
 
@@ -250,9 +241,7 @@ CassUuid Value::as_uuid() const {
   assert(!is_null() &&
          (value_type() == CASS_VALUE_TYPE_UUID || value_type() == CASS_VALUE_TYPE_TIMEUUID));
   CassUuid value = { 0, 0 };
-  bool result = decoder_.as_uuid(&value);
-  UNUSED_(result);
-  assert(result);
+  decoder_.as_uuid(&value);
   return value;
 }
 

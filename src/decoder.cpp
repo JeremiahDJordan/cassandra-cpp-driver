@@ -67,7 +67,8 @@ bool Decoder::decode_inet(CassInet* output) {
 
   input_ = internal::decode_byte(input_, output->address_length);
   remaining_ -= sizeof(uint8_t);
-  if (output->address_length > CASS_INET_V6_LENGTH) {
+  if (output->address_length != CASS_INET_V4_LENGTH &&
+      output->address_length != CASS_INET_V6_LENGTH) {
     LOG_ERROR("Invalid inet address length of %d bytes", output->address_length);
     return false;
   }
@@ -80,11 +81,12 @@ bool Decoder::decode_inet(CassInet* output) {
 }
 
 bool Decoder::as_inet(const int address_length, CassInet* output) const {
-  output->address_length = static_cast<uint8_t>(address_length);
-  if (output->address_length > CASS_INET_V6_LENGTH) {
-    LOG_ERROR("Invalid inet address length of %d bytes", output->address_length);
+  if (address_length != 0 && // Cassandra allows empty values
+      address_length != CASS_INET_V4_LENGTH && address_length != CASS_INET_V6_LENGTH) {
+    LOG_ERROR("Invalid inet address length of %d bytes", address_length);
     return false;
   }
+  output->address_length = static_cast<uint8_t>(address_length);
 
   CHECK_REMAINING(output->address_length, "inet");
   memcpy(output->address, input_, output->address_length);
@@ -145,6 +147,11 @@ Value Decoder::decode_value(const DataType::ConstPtr& data_type) {
   if (!decode_int32(size)) return Value();
 
   if (size >= 0) {
+    if (remaining_ < static_cast<size_t>(size)) {
+      notify_error("value", size);
+      return Value();
+    }
+
     Decoder decoder(input_, size, protocol_version_);
     input_ += size;
     remaining_ -= size;
@@ -152,27 +159,12 @@ Value Decoder::decode_value(const DataType::ConstPtr& data_type) {
     int32_t count = 0;
     if (!data_type->is_collection()) {
       return Value(data_type, decoder);
-    } else if (decoder.decode_int32(count)) {
+    } else if (decoder.decode_collection_count(data_type->is_map(), count)) {
       return Value(data_type, count, decoder);
     }
     return Value();
   }
   return Value(data_type);
-}
-
-bool Decoder::update_value(Value& value) {
-  int32_t size = 0;
-  if (decode_int32(size)) {
-    if (size >= 0) {
-      Decoder decoder(input_, size, protocol_version_);
-      input_ += size;
-      remaining_ -= size;
-      return value.update(decoder);
-    }
-    Decoder decoder;
-    return value.update(decoder);
-  }
-  return false;
 }
 
 void Decoder::notify_error(const char* detail, size_t bytes) const {
@@ -183,4 +175,9 @@ void Decoder::notify_error(const char* detail, size_t bytes) const {
     LOG_ERROR("Expected at least %u byte%s to decode %s %s response",
               static_cast<unsigned int>(bytes), (bytes > 1 ? "s" : ""), detail, type_);
   }
+}
+
+void Decoder::notify_count_error(const char* detail, int32_t count) const {
+  LOG_ERROR("Invalid number of %s in %s response: %d with %u bytes remaining", detail, type_, count,
+            static_cast<unsigned int>(remaining_));
 }
