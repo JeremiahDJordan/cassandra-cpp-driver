@@ -23,6 +23,7 @@
 #include "constants.hpp"
 #include "delayed_connector.hpp"
 #include "request_callback.hpp"
+#include "result_response.hpp"
 #include "ssl.hpp"
 
 #ifdef WIN32
@@ -89,6 +90,92 @@ public:
     state->connection->start_heartbeats();
     state->connection->write_and_flush(
         RequestCallback::Ptr(new RequestCallback(state->connection.get(), state)));
+  }
+
+  // Responds with a text value whose length is parsed from the query string.
+  class SendResult : public mockssandra::Action {
+  public:
+    virtual void on_run(mockssandra::Request* request) const {
+      String query;
+      mockssandra::QueryParameters params;
+      if (!request->decode_query(&query, &params)) {
+        request->error(mockssandra::ERROR_PROTOCOL_ERROR, "Invalid query message");
+        return;
+      }
+      mockssandra::ResultSet result =
+          mockssandra::ResultSet::Builder("ks", "table")
+              .column("value", mockssandra::Type::text())
+              .row(mockssandra::Row::Builder().text(value(atoi(query.c_str()))).build())
+              .build();
+      request->write(mockssandra::OPCODE_RESULT, result.encode(request->version()));
+    }
+
+    static String value(size_t size) {
+      String result(size, 0);
+      for (size_t i = 0; i < size; ++i) {
+        result[i] = 'a' + (i / 1000) % 26;
+      }
+      return result;
+    }
+  };
+
+  // Sends a partial response body and closes the connection.
+  class SendPartOfResult : public mockssandra::Action {
+  public:
+    virtual void on_run(mockssandra::Request* request) const {
+      String data("\x84\0", 2); // Version and flags
+      data.push_back(static_cast<char>(request->stream() >> 8));
+      data.push_back(static_cast<char>(request->stream()));
+      data.push_back(static_cast<char>(CQL_OPCODE_RESULT));
+      data.append("\0\x10\0\0", 4); // Length
+      data.append(200 * 1024, 0);
+      request->client()->write(data);
+      request->close();
+    }
+  };
+
+  class ResultCallback : public SimpleRequestCallback {
+  public:
+    ResultCallback(Connection* connection, const String& size, int* remaining)
+        : SimpleRequestCallback(size)
+        , connection_(connection)
+        , size_(atoi(size.c_str()))
+        , remaining_(remaining) {}
+
+    virtual void on_internal_set(ResponseMessage* response) {
+      if (--*remaining_ == 0) connection_->close();
+      ASSERT_EQ(response->opcode(), CQL_OPCODE_RESULT);
+      ResultResponse* result = static_cast<ResultResponse*>(response->response_body().get());
+      ASSERT_EQ(result->row_count(), 1);
+      EXPECT_TRUE(result->first_row().values[0].to_string() == SendResult::value(size_));
+    }
+
+    virtual void on_internal_error(CassError code, const String& message) {
+      ADD_FAILURE() << message;
+      connection_->close();
+    }
+
+    virtual void on_internal_timeout() {
+      ADD_FAILURE() << "Request timed out";
+      connection_->close();
+    }
+
+  private:
+    Connection* connection_;
+    size_t size_;
+    int* remaining_;
+  };
+
+  static void on_connected_request_results(Connector* connector, int* remaining) {
+    ASSERT_TRUE(connector->is_ok());
+    const char* sizes[] = { "3000000", "10", "65536", "70000", "0", "140000", "500000", "20" };
+    *remaining = sizeof(sizes) / sizeof(sizes[0]);
+    Connection::Ptr connection(connector->release_connection());
+    for (int i = 0; i < *remaining; ++i) {
+      connection->write(
+          ResultCallback::Ptr(new ResultCallback(connection.get(), sizes[i], remaining)));
+    }
+    connection->flush();
   }
 
   static void on_connection_error_code(Connector* connector,
@@ -190,6 +277,58 @@ TEST_F(ConnectionUnitTest, Ssl) {
   uv_run(loop(), UV_RUN_DEFAULT);
 
   EXPECT_EQ(state.status, STATUS_SUCCESS);
+}
+
+TEST_F(ConnectionUnitTest, LargeResponses) {
+  mockssandra::SimpleRequestHandlerBuilder builder;
+  builder.on(mockssandra::OPCODE_QUERY).execute(new SendResult());
+  mockssandra::SimpleCluster cluster(builder.build());
+  ASSERT_EQ(cluster.start_all(), 0);
+
+  int remaining = -1;
+  Connector::Ptr connector(new Connector(Host::Ptr(new Host(Address("127.0.0.1", PORT))),
+                                         PROTOCOL_VERSION,
+                                         bind_callback(on_connected_request_results, &remaining)));
+  connector->connect(loop());
+
+  uv_run(loop(), UV_RUN_DEFAULT);
+
+  EXPECT_EQ(remaining, 0);
+}
+
+TEST_F(ConnectionUnitTest, SslLargeResponses) {
+  mockssandra::SimpleRequestHandlerBuilder builder;
+  builder.on(mockssandra::OPCODE_QUERY).execute(new SendResult());
+  mockssandra::SimpleCluster cluster(builder.build());
+  ConnectionSettings settings(use_ssl(&cluster));
+  ASSERT_EQ(cluster.start_all(), 0);
+
+  int remaining = -1;
+  Connector::Ptr connector(new Connector(Host::Ptr(new Host(Address("127.0.0.1", PORT))),
+                                         PROTOCOL_VERSION,
+                                         bind_callback(on_connected_request_results, &remaining)));
+  connector->with_settings(settings)->connect(loop());
+
+  uv_run(loop(), UV_RUN_DEFAULT);
+
+  EXPECT_EQ(remaining, 0);
+}
+
+TEST_F(ConnectionUnitTest, CloseDuringLargeResponse) {
+  mockssandra::SimpleRequestHandlerBuilder builder;
+  builder.on(mockssandra::OPCODE_QUERY).execute(new SendPartOfResult());
+  mockssandra::SimpleCluster cluster(builder.build());
+  ASSERT_EQ(cluster.start_all(), 0);
+
+  State state;
+  Connector::Ptr connector(new Connector(Host::Ptr(new Host(Address("127.0.0.1", PORT))),
+                                         PROTOCOL_VERSION,
+                                         bind_callback(on_connection_connected, &state)));
+  connector->connect(loop());
+
+  uv_run(loop(), UV_RUN_DEFAULT);
+
+  EXPECT_EQ(state.status, STATUS_ERROR);
 }
 
 TEST_F(ConnectionUnitTest, Refused) {

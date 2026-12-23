@@ -100,6 +100,16 @@ bool ResponseMessage::allocate_body(int8_t opcode) {
   }
 }
 
+size_t ResponseMessage::remaining_body(char** pos) const {
+  if (!is_header_received_ || is_body_ready_ || body_buffer_pos_ == NULL || length_ <= 0) return 0;
+
+  const size_t frame_size = header_size_ + length_;
+  if (received_ >= frame_size) return 0;
+
+  *pos = body_buffer_pos_;
+  return frame_size - received_;
+}
+
 ssize_t ResponseMessage::decode(const char* input, size_t size) {
   const char* input_pos = input;
 
@@ -170,7 +180,7 @@ ssize_t ResponseMessage::decode(const char* input, size_t size) {
     size_t overage = received_ - frame_size;
     size_t needed = remaining - overage;
 
-    memcpy(body_buffer_pos_, input_pos, needed);
+    if (input_pos != body_buffer_pos_) memcpy(body_buffer_pos_, input_pos, needed);
     body_buffer_pos_ += needed;
     input_pos += needed;
     assert(body_buffer_pos_ == response_body_->data() + length_);
@@ -197,7 +207,7 @@ ssize_t ResponseMessage::decode(const char* input, size_t size) {
   } else {
     // We haven't received all the data for the frame. We consume the entire
     // buffer.
-    memcpy(body_buffer_pos_, input_pos, remaining);
+    if (input_pos != body_buffer_pos_) memcpy(body_buffer_pos_, input_pos, remaining);
     body_buffer_pos_ += remaining;
     return size;
   }
