@@ -157,6 +157,7 @@ CassError PolygonIterator::reset_binary(const CassValue* value) {
       return CASS_ERROR_LIB_NOT_ENOUGH_DATA;
     }
     size -= 2 * num_points * sizeof(cass_double_t);
+    pos += 2 * num_points * sizeof(cass_double_t);
   }
 
   num_rings_ = num_rings;

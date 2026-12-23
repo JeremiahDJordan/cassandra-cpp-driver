@@ -19,15 +19,34 @@
 #include <gtest/gtest.h>
 
 #include "dse.h"
+#include "dse_serialization.hpp"
 
 #include <data_type.hpp>
 #include <value.hpp>
+
+using namespace datastax::internal::core;
 
 class PointUnitTest : public testing::Test {
 public:
   cass_double_t x;
   cass_double_t y;
 };
+
+TEST_F(PointUnitTest, BinaryByteOrder) {
+  // The point (1, 2) as big endian and little endian
+  const char big_endian[] = "\0\0\0\0\1\x3f\xf0\0\0\0\0\0\0\x40\0\0\0\0\0\0\0";
+  const char little_endian[] = "\1\1\0\0\0\0\0\0\0\0\0\xf0\x3f\0\0\0\0\0\0\0\x40";
+  const char* points[] = { big_endian, little_endian };
+
+  for (int i = 0; i < 2; ++i) {
+    x = y = 0;
+    Value value(DataType::ConstPtr(new CustomType(DSE_POINT_TYPE)),
+                Decoder(points[i], sizeof(big_endian) - 1, 0)); // Protocol version not used
+    EXPECT_EQ(CASS_OK, cass_value_get_dse_point(CassValue::to(&value), &x, &y));
+    EXPECT_EQ(1.0, x);
+    EXPECT_EQ(2.0, y);
+  }
+}
 
 TEST_F(PointUnitTest, TextEmpty) {
   ASSERT_EQ(CASS_ERROR_LIB_BAD_PARAMS, dse_point_from_wkt("POINT ()", &x, &y));

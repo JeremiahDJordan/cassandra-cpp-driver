@@ -25,6 +25,8 @@
 
 #include <value.hpp>
 
+#include <algorithm>
+
 #define RESET_ITERATOR_WITH(x) iterator.reset_text((x), strlen((x)))
 
 using namespace datastax;
@@ -42,6 +44,11 @@ public:
     value = Value(DataType::ConstPtr(new CustomType(DSE_POLYGON_TYPE)),
                   Decoder(data, polygon->bytes().size(), 0)); // Protocol version not used
     return CassValue::to(&value);
+  }
+
+  static void swap(size_t* pos, size_t size, Bytes* bytes) {
+    std::reverse(bytes->begin() + *pos, bytes->begin() + *pos + size);
+    *pos += size;
   }
 
   DsePolygon* polygon;
@@ -139,6 +146,51 @@ TEST_F(PolygonUnitTest, BinaryMultipleRings) {
   ASSERT_EQ(CASS_OK, iterator.next_point(&x, &y));
   ASSERT_EQ(12.0, x);
   ASSERT_EQ(13.0, y);
+}
+
+TEST_F(PolygonUnitTest, BinaryByteOrder) {
+  const cass_uint32_t num_points[] = { 3, 4 };
+  for (int i = 0; i < 2; ++i) {
+    ASSERT_EQ(CASS_OK, dse_polygon_start_ring(polygon));
+    for (cass_uint32_t j = 0; j < num_points[i]; ++j) {
+      ASSERT_EQ(CASS_OK, dse_polygon_add_point(polygon, i + 0.1, j + 0.2));
+    }
+  }
+  ASSERT_EQ(CASS_OK, dse_polygon_finish(polygon));
+
+  // The same polygon with the other byte order
+  Bytes swapped(polygon->bytes());
+  swapped[0] = !swapped[0];
+  size_t pos = 1;
+  swap(&pos, sizeof(cass_uint32_t), &swapped); // Type
+  swap(&pos, sizeof(cass_uint32_t), &swapped); // Number of rings
+  for (int i = 0; i < 2; ++i) {
+    swap(&pos, sizeof(cass_uint32_t), &swapped);
+    for (cass_uint32_t j = 0; j < 2 * num_points[i]; ++j) {
+      swap(&pos, sizeof(cass_double_t), &swapped);
+    }
+  }
+  ASSERT_EQ(swapped.size(), pos);
+
+  const Bytes* polygons[] = { &polygon->bytes(), &swapped };
+  for (int k = 0; k < 2; ++k) {
+    value = Value(DataType::ConstPtr(new CustomType(DSE_POLYGON_TYPE)),
+                  Decoder(reinterpret_cast<const char*>(polygons[k]->data()), polygons[k]->size(),
+                          0)); // Protocol version not used
+    ASSERT_EQ(CASS_OK, iterator.reset_binary(CassValue::to(&value)));
+    ASSERT_EQ(2u, iterator.num_rings());
+    for (int i = 0; i < 2; ++i) {
+      cass_uint32_t n;
+      ASSERT_EQ(CASS_OK, iterator.next_num_points(&n));
+      ASSERT_EQ(num_points[i], n);
+      for (cass_uint32_t j = 0; j < n; ++j) {
+        cass_double_t x, y;
+        ASSERT_EQ(CASS_OK, iterator.next_point(&x, &y));
+        ASSERT_EQ(i + 0.1, x);
+        ASSERT_EQ(j + 0.2, y);
+      }
+    }
+  }
 }
 
 TEST_F(PolygonUnitTest, TextMissingY) {

@@ -83,6 +83,26 @@ TEST_F(LineStringUnitTest, BinaryMultiple) {
   ASSERT_EQ(5.0, y);
 }
 
+TEST_F(LineStringUnitTest, BinaryBigEndian) {
+  // LINESTRING (1 2, 2 1)
+  const char points[] = "\0\0\0\0\2\0\0\0\2"
+                        "\x3f\xf0\0\0\0\0\0\0\x40\0\0\0\0\0\0\0"
+                        "\x40\0\0\0\0\0\0\0\x3f\xf0\0\0\0\0\0\0";
+  value = Value(DataType::ConstPtr(new CustomType(DSE_LINE_STRING_TYPE)),
+                Decoder(points, sizeof(points) - 1, 0)); // Protocol version not used
+  ASSERT_EQ(CASS_OK, iterator.reset_binary(CassValue::to(&value)));
+  ASSERT_EQ(2u, iterator.num_points());
+
+  cass_double_t x, y;
+  ASSERT_EQ(CASS_OK, iterator.next_point(&x, &y));
+  ASSERT_EQ(1.0, x);
+  ASSERT_EQ(2.0, y);
+
+  ASSERT_EQ(CASS_OK, iterator.next_point(&x, &y));
+  ASSERT_EQ(2.0, x);
+  ASSERT_EQ(1.0, y);
+}
+
 TEST_F(LineStringUnitTest, TextMissingY) {
   ASSERT_EQ(CASS_ERROR_LIB_BAD_PARAMS, RESET_ITERATOR_WITH("LINESTRING (1)"));
 }
