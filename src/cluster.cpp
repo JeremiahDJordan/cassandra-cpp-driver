@@ -27,6 +27,8 @@
 #include "speculative_execution.hpp"
 #include "utils.hpp"
 
+#include <algorithm>
+
 using namespace datastax;
 using namespace datastax::internal::core;
 
@@ -399,13 +401,9 @@ void Cluster::schedule_reconnect() {
   if (!reconnection_schedule_) {
     reconnection_schedule_.reset(settings_.reconnection_policy->new_reconnection_schedule());
   }
-  uint64_t delay_ms = reconnection_schedule_->next_delay_ms();
-  if (delay_ms > 0) {
-    timer_.start(connection_->loop(), delay_ms,
-                 bind_callback(&Cluster::on_schedule_reconnect, this));
-  } else {
-    handle_schedule_reconnect();
-  }
+  // Wait at least 1 ms, so that the event loop can handle other events if there are no hosts.
+  uint64_t delay_ms = std::max<uint64_t>(reconnection_schedule_->next_delay_ms(), 1);
+  timer_.start(connection_->loop(), delay_ms, bind_callback(&Cluster::on_schedule_reconnect, this));
 }
 
 void Cluster::on_schedule_reconnect(Timer* timer) { handle_schedule_reconnect(); }
