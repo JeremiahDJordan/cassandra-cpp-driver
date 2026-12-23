@@ -76,7 +76,8 @@ bool decode_next_row(Decoder& decoder, OutputValueVec& output) {
 
 const Value* Row::get_by_name(const StringRef& name) const {
   IndexVec indices;
-  if (result_->metadata()->get_indices(name, &indices) == 0) {
+  if (!result_->metadata() || result_->metadata()->get_indices(name, &indices) == 0 ||
+      indices[0] >= values.size()) {
     return NULL;
   }
   return &values[indices[0]];
