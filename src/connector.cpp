@@ -20,6 +20,7 @@
 
 #include "auth_responses.hpp"
 #include "connection.hpp"
+#include "driver_config.hpp"
 #include "event_loop.hpp"
 #include "metrics.hpp"
 #include "serialization.hpp"
@@ -159,7 +160,8 @@ ConnectionSettings::ConnectionSettings()
     , auth_provider(new AuthProvider())
     , idle_timeout_secs(CASS_DEFAULT_IDLE_TIMEOUT_SECS)
     , heartbeat_interval_secs(CASS_DEFAULT_HEARTBEAT_INTERVAL_SECS)
-    , no_compact(CASS_DEFAULT_NO_COMPACT) {}
+    , no_compact(CASS_DEFAULT_NO_COMPACT)
+    , compression(CASS_COMPRESSION_NONE) {}
 
 ConnectionSettings::ConnectionSettings(const Config& config)
     : socket_settings(config)
@@ -168,6 +170,7 @@ ConnectionSettings::ConnectionSettings(const Config& config)
     , idle_timeout_secs(config.connection_idle_timeout_secs())
     , heartbeat_interval_secs(config.connection_heartbeat_interval_secs())
     , no_compact(config.no_compact())
+    , compression(config.compression())
     , application_name(config.application_name())
     , application_version(config.application_version()) {}
 
@@ -265,8 +268,17 @@ void Connector::on_error(ConnectionError code, const String& message) {
 void Connector::maybe_start_segments() {
   if (protocol_version_ == CASS_PROTOCOL_VERSION_V5) {
     EventLoop* event_loop = static_cast<EventLoop*>(loop_->data);
-    connection_->start_segments(event_loop ? event_loop->segment_buffers() : NULL);
+    connection_->start_segments(can_use_lz4(), event_loop ? event_loop->segment_buffers() : NULL);
   }
+}
+
+bool Connector::can_use_lz4() const {
+#if defined(HAVE_LZ4)
+  return settings_.compression == CASS_COMPRESSION_LZ4 &&
+         protocol_version_ == CASS_PROTOCOL_VERSION_V5 && supports_lz4(supported_options_);
+#else
+  return false;
+#endif
 }
 
 void Connector::on_ready_or_set_keyspace() {
@@ -297,7 +309,7 @@ void Connector::on_supported(ResponseMessage* response) {
   connection_->write_and_flush(RequestCallback::Ptr(new StartupCallback(
       this, Request::ConstPtr(new StartupRequest(settings_.application_name,
                                                  settings_.application_version, settings_.client_id,
-                                                 settings_.no_compact)))));
+                                                 settings_.no_compact, can_use_lz4())))));
 }
 
 void Connector::on_authenticate(const String& class_name) {

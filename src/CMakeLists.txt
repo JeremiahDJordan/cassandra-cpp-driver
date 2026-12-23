@@ -119,6 +119,7 @@ set(HAVE_BOOST_ATOMIC ${CASS_USE_BOOST_ATOMIC})
 set(HAVE_STD_ATOMIC ${CASS_USE_STD_ATOMIC})
 set(HAVE_KERBEROS ${CASS_USE_KERBEROS})
 set(HAVE_OPENSSL ${CASS_USE_OPENSSL})
+set(HAVE_LZ4 ${CASS_USE_LZ4})
 
 # Generate the driver_config.hpp file
 configure_file(
@@ -313,6 +314,9 @@ if(CASS_BUILD_STATIC)
         endif()
         if(CASS_USE_KERBEROS)
           add_static_dependency(krb5-gssapi -lgssapi_krb5)
+        endif()
+        if(CASS_USE_LZ4)
+          add_static_dependency(liblz4 -llz4)
         endif()
         configure_file("${PROJECT_SOURCE_DIR}/packaging/cassandra_static.pc.in" "cassandra_static.pc" @ONLY)
         install(FILES "${CMAKE_CURRENT_BINARY_DIR}/cassandra_static.pc"

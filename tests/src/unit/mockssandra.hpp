@@ -33,6 +33,7 @@
 #include "map.hpp"
 #include "ref_counted.hpp"
 #include "scoped_ptr.hpp"
+#include "segment.hpp"
 #include "string.hpp"
 #include "third_party/mt19937_64/mt19937_64.hpp"
 #include "timer.hpp"
@@ -601,6 +602,7 @@ struct Action {
     Builder& auth_challenge(const String& token);
     Builder& auth_success(const String& token = "");
     Builder& supported();
+    Builder& supported_lz4(const String& name = "lz4");
     Builder& up_event(const Address& address);
 
     Builder& void_result();
@@ -790,6 +792,13 @@ struct SendAuthSuccess : public Action {
       : token(token) {}
   virtual void on_run(Request* request) const;
   String token;
+};
+
+struct SendSupportedLz4 : public Action {
+  SendSupportedLz4(const String& name)
+      : name(name) {}
+  virtual void on_run(Request* request) const;
+  String name;
 };
 
 struct SendSupported : public Action {
@@ -1018,7 +1027,7 @@ public:
 
   // Write a message, in segments if the handshake is done and the client uses protocol v5.
   void write_message(const String& message);
-  void start_segments() { uses_segments_ = true; }
+  void start_segments();
 
   const Cluster* cluster() const { return cluster_; }
 
@@ -1028,6 +1037,7 @@ public:
   bool is_registered_for_events() const { return is_registered_for_events_; }
   void set_registered_for_events() { is_registered_for_events_ = true; }
   const Options& options() const { return options_; }
+  bool uses_lz4() const;
   void set_options(const Options& options) { options_ = options; }
 
   const String& keyspace() const { return keyspace_; }
@@ -1041,6 +1051,9 @@ private:
   bool is_registered_for_events_;
   bool uses_segments_;
   String segment_buffer_;
+  datastax::internal::core::ReadBufferCache lz4_buffers_;
+  datastax::internal::ScopedPtr<datastax::internal::core::SegmentHandler> lz4_handler_;
+  datastax::internal::ScopedPtr<datastax::internal::core::SegmentReader> lz4_reader_;
   Options options_;
 };
 

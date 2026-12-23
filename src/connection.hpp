@@ -202,10 +202,11 @@ public:
   /**
    * Read and write segments from now on (protocol v5).
    *
+   * @param use_lz4 true if the handshake enabled compression.
    * @param buffers A cache for buffers that fit a segment. If it's NULL, the connection uses a
    * cache of its own.
    */
-  void start_segments(ReadBufferCache* buffers = NULL);
+  void start_segments(bool use_lz4 = false, ReadBufferCache* buffers = NULL);
 
   /**
    * Set the listener that will handle events for the connection.
@@ -226,6 +227,7 @@ public:
   const Address& resolved_address() const { return socket_->address(); }
   const Host::Ptr& host() const { return host_; }
   ProtocolVersion protocol_version() const { return protocol_version_; }
+  bool uses_lz4() const { return socket_->uses_lz4(); }
   const String& keyspace() const { return keyspace_; }
   const String& unquoted_keyspace() const { return unquoted_keyspace_; }
   uv_loop_t* loop() { return socket_->loop(); }

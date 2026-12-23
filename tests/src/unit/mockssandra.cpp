@@ -1361,6 +1361,10 @@ Action::Builder& Action::Builder::auth_success(const String& token) {
 
 Action::Builder& Action::Builder::supported() { return execute(new SendSupported()); }
 
+Action::Builder& Action::Builder::supported_lz4(const String& name) {
+  return execute(new SendSupportedLz4(name));
+}
+
 Action::Builder& Action::Builder::up_event(const Address& address) {
   return execute(new SendUpEvent(address));
 }
@@ -1554,6 +1558,15 @@ void SendAuthSuccess::on_run(Request* request) const {
 void SendSupported::on_run(Request* request) const {
   String body;
   encode_uint16(0, &body);
+  request->write(OPCODE_SUPPORTED, body);
+}
+
+void SendSupportedLz4::on_run(Request* request) const {
+  Map<String, Vector<String> > options;
+  options["COMPRESSION"].push_back("snappy");
+  options["COMPRESSION"].push_back(name);
+  String body;
+  encode_string_map(options, &body);
   request->write(OPCODE_SUPPORTED, body);
 }
 
@@ -2103,9 +2116,47 @@ void ProtocolHandler::decode_body(ClientConnection* client, const char* body, in
   request_handler_->run(request.get());
 }
 
+class Lz4SegmentHandler : public datastax::internal::core::SegmentHandler {
+public:
+  Lz4SegmentHandler(ProtocolHandler* handler, ClientConnection* client)
+      : handler_(handler)
+      , client_(client) {}
+
+  virtual char* split_payload(size_t size, bool* is_last) { return NULL; }
+
+  virtual bool on_payload(const char* payload, size_t size, bool is_self_contained) {
+    handler_->decode(client_, payload, size);
+    return true;
+  }
+
+private:
+  ProtocolHandler* handler_;
+  ClientConnection* client_;
+};
+
+bool ClientConnection::uses_lz4() const {
+  for (Options::const_iterator it = options_.begin(), end = options_.end(); it != end; ++it) {
+    if (it->first == "COMPRESSION") return it->second == "lz4";
+  }
+  return false;
+}
+
+void ClientConnection::start_segments() {
+  uses_segments_ = true;
+  if (uses_lz4()) {
+    lz4_handler_.reset(new Lz4SegmentHandler(&handler_, this));
+    lz4_reader_.reset(
+        new datastax::internal::core::SegmentReader(lz4_handler_.get(), &lz4_buffers_, true));
+  }
+}
+
 void ClientConnection::on_read(const char* data, size_t len) {
   if (!uses_segments_) {
     handler_.decode(this, data, len);
+    return;
+  }
+  if (lz4_reader_) {
+    if (!lz4_reader_->read(data, len)) close();
     return;
   }
 
@@ -2137,6 +2188,15 @@ void ClientConnection::on_read(const char* data, size_t len) {
 void ClientConnection::write_message(const String& message) {
   if (!uses_segments_) {
     write(message);
+    return;
+  }
+  if (lz4_reader_) {
+    datastax::internal::core::BufferVec segments;
+    datastax::internal::core::encode_segments(
+        datastax::internal::core::BufferVec(
+            1, datastax::internal::core::Buffer(message.data(), message.size())),
+        Vector<size_t>(1, message.size()), true, &segments);
+    write(String(segments[0].data(), segments[0].size()));
     return;
   }
 

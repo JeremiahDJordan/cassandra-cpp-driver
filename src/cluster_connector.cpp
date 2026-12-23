@@ -21,6 +21,7 @@
 #include "protocol.hpp"
 #include "random.hpp"
 #include "round_robin_policy.hpp"
+#include "supported_response.hpp"
 
 using namespace datastax;
 using namespace datastax::internal;
@@ -271,6 +272,19 @@ void ClusterConnector::on_connect(ControlConnector* connector) {
     cluster_.reset(new Cluster(connector->release_connection(), listener_, event_loop_,
                                connected_host, hosts, connector->schema(), default_policy, policies,
                                local_dc_, connector->supported_options(), settings_));
+
+    if (settings_.control_connection_settings.connection_settings.compression !=
+        CASS_COMPRESSION_NONE) {
+      if (connector->protocol_version() != CASS_PROTOCOL_VERSION_V5) {
+        LOG_WARN("Compression is only supported with protocol version v5. Using protocol version "
+                 "%s without compression.",
+                 connector->protocol_version().to_string().c_str());
+      } else if (!supports_lz4(connector->supported_options())) {
+        LOG_WARN("Host %s doesn't support compression with LZ4. Hosts that don't support it are "
+                 "used without compression.",
+                 connector->address().to_string().c_str());
+      }
+    }
 
     // Clear any connection errors and set the final negotiated protocol version.
     error_code_ = CLUSTER_OK;

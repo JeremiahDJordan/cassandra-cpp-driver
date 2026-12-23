@@ -72,6 +72,7 @@ public:
       , prepare_on_all_hosts_(CASS_DEFAULT_PREPARE_ON_ALL_HOSTS)
       , prepare_on_up_or_add_host_(CASS_DEFAULT_PREPARE_ON_UP_OR_ADD_HOST)
       , no_compact_(CASS_DEFAULT_NO_COMPACT)
+      , compression_(CASS_COMPRESSION_NONE)
       , is_client_id_set_(false)
       , host_listener_(new DefaultHostListener())
       , monitor_reporting_interval_secs_(CASS_DEFAULT_CLIENT_MONITOR_EVENTS_INTERVAL_SECS)
@@ -328,6 +329,10 @@ public:
 
   void set_no_compact(bool enabled) { no_compact_ = enabled; }
 
+  CassCompressionType compression() const { return compression_; }
+
+  void set_compression(CassCompressionType compression) { compression_ = compression; }
+
   const String& application_name() const { return application_name_; }
 
   void set_application_name(const String& application_name) {
@@ -436,6 +441,7 @@ private:
   bool prepare_on_up_or_add_host_;
   Address local_address_;
   bool no_compact_;
+  CassCompressionType compression_;
   String application_name_;
   String application_version_;
   bool is_client_id_set_;
