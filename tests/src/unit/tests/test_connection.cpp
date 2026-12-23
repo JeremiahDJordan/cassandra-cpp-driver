@@ -22,6 +22,7 @@
 #include "connector.hpp"
 #include "constants.hpp"
 #include "delayed_connector.hpp"
+#include "event_loop.hpp"
 #include "request_callback.hpp"
 #include "result_response.hpp"
 #include "ssl.hpp"
@@ -329,6 +330,31 @@ TEST_F(ConnectionUnitTest, CloseDuringLargeResponse) {
   uv_run(loop(), UV_RUN_DEFAULT);
 
   EXPECT_EQ(state.status, STATUS_ERROR);
+}
+
+TEST_F(ConnectionUnitTest, SharedReadBuffer) {
+  mockssandra::SimpleCluster cluster(simple());
+  ASSERT_EQ(cluster.start_all(), 0);
+
+  EventLoop event_loop;
+  loop()->data = &event_loop;
+
+  State states[10];
+  Vector<Connector::Ptr> connectors;
+  for (size_t i = 0; i < 10; ++i) {
+    connectors.push_back(Connector::Ptr(
+        new Connector(Host::Ptr(new Host(Address("127.0.0.1", PORT))), PROTOCOL_VERSION,
+                      bind_callback(on_connection_connected, &states[i]))));
+    connectors[i]->connect(loop());
+  }
+
+  uv_run(loop(), UV_RUN_DEFAULT);
+  loop()->data = NULL;
+
+  for (size_t i = 0; i < 10; ++i) {
+    EXPECT_EQ(states[i].status, STATUS_SUCCESS);
+  }
+  EXPECT_EQ(event_loop.read_buffers()->size(), 1u);
 }
 
 TEST_F(ConnectionUnitTest, Refused) {

@@ -27,6 +27,7 @@
 #include "logger.hpp"
 #include "loop_watcher.hpp"
 #include "macros.hpp"
+#include "read_buffer_cache.hpp"
 #include "scoped_lock.hpp"
 #include "scoped_ptr.hpp"
 #include "utils.hpp"
@@ -117,6 +118,11 @@ public:
    */
   const String& name() const { return name_; }
 
+  /**
+   * Get the shared read buffer cache for sockets on this event loop.
+   */
+  ReadBufferCache* read_buffers() { return &read_buffers_; }
+
 protected:
   /**
    * A callback that's run before the event loop is run.
@@ -169,6 +175,8 @@ private:
   Check check_;
   uint64_t io_time_start_;
   uint64_t io_time_elapsed_;
+
+  ReadBufferCache read_buffers_;
 
   String name_;
 };

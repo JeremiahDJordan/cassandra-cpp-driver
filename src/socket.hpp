@@ -21,9 +21,9 @@
 #include "buffer.hpp"
 #include "constants.hpp"
 #include "list.hpp"
+#include "read_buffer_cache.hpp"
 #include "scoped_ptr.hpp"
 #include "ssl.hpp"
-#include "stack.hpp"
 #include "tcp_connector.hpp"
 #include "timer.hpp"
 
@@ -144,7 +144,14 @@ public:
  */
 class SocketHandler : public SocketHandlerBase {
 public:
-  ~SocketHandler();
+  /**
+   * Constructor
+   *
+   * @param read_buffers Optional read buffer cache shared across sockets on the
+   * same event loop. If NULL, the handler uses its own cache.
+   */
+  explicit SocketHandler(ReadBufferCache* read_buffers = NULL)
+      : read_buffers_(read_buffers ? read_buffers : &own_read_buffers_) {}
 
   virtual SocketWriteBase* new_pending_write(Socket* socket);
   virtual void alloc_buffer(size_t suggested_size, uv_buf_t* buf);
@@ -157,7 +164,8 @@ public:
   void free_buffer(const uv_buf_t* buf);
 
 private:
-  Stack<uv_buf_t> buffer_reuse_list_;
+  ReadBufferCache own_read_buffers_;
+  ReadBufferCache* read_buffers_;
 };
 
 /**
