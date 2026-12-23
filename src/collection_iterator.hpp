@@ -45,8 +45,9 @@ public:
       : ValueIterator(CASS_ITERATOR_TYPE_COLLECTION, collection->decoder())
       , collection_(collection)
       , index_(-1)
-      , count_(collection_->value_type() == CASS_VALUE_TYPE_MAP ? (2 * collection_->count())
-                                                                : collection->count()) {}
+      , count_(collection_->value_type() == CASS_VALUE_TYPE_MAP
+                   ? (2 * collection_->count())
+                   : (collection_->is_collection() ? collection_->count() : 0)) {}
 
   virtual bool next();
 

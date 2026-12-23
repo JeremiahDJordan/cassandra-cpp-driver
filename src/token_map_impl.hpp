@@ -327,12 +327,14 @@ void ReplicationStrategy<Partitioner>::init(IdGenerator& dc_ids,
 
     value = row->get_by_name("strategy_options");
 
-    Vector<char> buf = value->decoder().as_vector();
+    Vector<char> buf(1, '\0');
+    if (value && !value->is_null()) buf = value->decoder().as_vector();
     json::Document d;
-    d.ParseInsitu(&buf[0]);
+    d.ParseInsitu<rapidjson::kParseIterativeFlag>(&buf[0]);
 
     if (!d.HasParseError() && d.IsObject()) {
       for (json::Value::ConstMemberIterator i = d.MemberBegin(); i != d.MemberEnd(); ++i) {
+        if (!i->value.IsString()) continue;
         String key(i->name.GetString(), i->name.GetStringLength());
         String value(i->value.GetString(), i->value.GetStringLength());
         size_t count = strtoul(value.c_str(), NULL, 10);
@@ -798,7 +800,9 @@ void TokenMapImpl<Partitioner>::update_keyspace(const VersionNumber& cassandra_v
     String keyspace_name;
     const Row* row = rows.row();
 
-    if (!row->get_string_by_name("keyspace_name", &keyspace_name)) {
+    // The maps use an empty string and '\0' internally
+    if (!row->get_string_by_name("keyspace_name", &keyspace_name) || keyspace_name.empty() ||
+        keyspace_name[0] == '\0') {
       LOG_ERROR("Unable to get column value for 'keyspace_name'");
       continue;
     }

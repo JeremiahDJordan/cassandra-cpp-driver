@@ -20,6 +20,7 @@
 
 #include "data_type_parser.hpp"
 
+using namespace datastax;
 using namespace datastax::internal::core;
 
 TEST(CqlTypeParserUnitTest, Simple) {
@@ -207,4 +208,39 @@ TEST(CqlTypeParserUnitTest, Invalid) {
 
   // Empty
   EXPECT_FALSE(DataTypeCqlNameParser::parse("", cache, &keyspace));
+}
+
+TEST(CqlTypeParserUnitTest, MissingType) {
+  SimpleDataTypeCache cache;
+  KeyspaceMetadata keyspace("keyspace1");
+
+  EXPECT_FALSE(DataTypeCqlNameParser::parse("list<list<>>", cache, &keyspace));
+  EXPECT_FALSE(DataTypeCqlNameParser::parse("set<frozen<list<>>>", cache, &keyspace));
+  EXPECT_FALSE(DataTypeCqlNameParser::parse("map<int, map<int>>", cache, &keyspace));
+  EXPECT_FALSE(DataTypeCqlNameParser::parse("tuple<int, tuple<>>", cache, &keyspace));
+}
+
+TEST(CqlTypeParserUnitTest, Nested) {
+  SimpleDataTypeCache cache;
+  KeyspaceMetadata keyspace("keyspace1");
+
+  String type("int");
+  for (int i = 0; i < 63; ++i) type = "list<" + type + ">";
+  EXPECT_TRUE(DataTypeCqlNameParser::parse(type, cache, &keyspace));
+  EXPECT_FALSE(DataTypeCqlNameParser::parse("list<" + type + ">", cache, &keyspace));
+
+  type = "int";
+  for (int i = 0; i < 63; ++i) type = "frozen<tuple<" + type + ">>";
+  EXPECT_TRUE(DataTypeCqlNameParser::parse(type, cache, &keyspace));
+  EXPECT_FALSE(DataTypeCqlNameParser::parse("tuple<" + type + ">", cache, &keyspace));
+
+  type.clear();
+  for (int i = 0; i < 20000; ++i) type.append("list<");
+  type.append("int").append(20000, '>');
+  EXPECT_FALSE(DataTypeCqlNameParser::parse(type, cache, &keyspace));
+
+  type.clear();
+  for (int i = 0; i < 20000; ++i) type.append("frozen<");
+  type.append("int").append(20000, '>');
+  EXPECT_FALSE(DataTypeCqlNameParser::parse(type, cache, &keyspace));
 }

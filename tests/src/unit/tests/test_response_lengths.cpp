@@ -19,6 +19,7 @@
 #include <gtest/gtest.h>
 
 #include "error_response.hpp"
+#include "metadata.hpp"
 #include "protocol.hpp"
 #include "response.hpp"
 #include "result_iterator.hpp"
@@ -277,4 +278,204 @@ TEST_F(ResponseLengthsUnitTest, NoMetadata) {
   EXPECT_TRUE(result->set_metadata(metadata));
   ASSERT_TRUE(result->first_row().get_by_name("column2") != NULL);
   EXPECT_EQ(2, result->first_row().get_by_name("column2")->as_int32());
+}
+
+/**
+ * Updates the metadata with rows of schema tables that contain invalid values.
+ */
+class SchemaRowsUnitTest : public ResponseLengthsUnitTest {
+public:
+  SchemaRowsUnitTest()
+      : count_(0) {}
+
+  void SetUp() { set_version(VersionNumber(3, 11, 0)); }
+
+  void set_version(const VersionNumber& version) {
+    metadata.clear_and_update_back(version);
+    add("keyspace_name", "ks");
+    metadata.update_keyspaces(row().get(), false);
+  }
+
+  SchemaRowsUnitTest& add(const String& name, const String& value,
+                          const String& type = uint16(CASS_VALUE_TYPE_VARCHAR)) {
+    return add_encoded(name, bytes(value), type);
+  }
+
+  SchemaRowsUnitTest& add_null(const String& name,
+                               const String& type = uint16(CASS_VALUE_TYPE_VARCHAR)) {
+    return add_encoded(name, int32(-1), type);
+  }
+
+  // A row of the columns that were added
+  ResultResponse::Ptr row(int row_count = 1) {
+    String body(int32(CASS_RESULT_KIND_ROWS) + int32(CASS_RESULT_FLAG_GLOBAL_TABLESPEC) +
+                int32(count_) + string("system_schema") + string("table") + columns_ +
+                int32(row_count));
+    for (int i = 0; i < row_count; ++i) body.append(values_);
+    count_ = 0;
+    columns_.clear();
+    values_.clear();
+    return decode_result(body);
+  }
+
+  void add_table() {
+    add("keyspace_name", "ks").add("table_name", "t").add("columnfamily_name", "t");
+    metadata.update_tables(row().get());
+  }
+
+  Metadata::SchemaSnapshot snapshot() {
+    metadata.swap_to_back_and_update_front();
+    return metadata.schema_snapshot();
+  }
+
+  Metadata metadata;
+
+private:
+  SchemaRowsUnitTest& add_encoded(const String& name, const String& value, const String& type) {
+    ++count_;
+    columns_.append(string(name) + type);
+    values_.append(value);
+    return *this;
+  }
+
+  int count_;
+  String columns_;
+  String values_;
+};
+
+TEST_F(SchemaRowsUnitTest, ColumnTypes) {
+  add_table();
+  add("keyspace_name", "ks").add("table_name", "t").add("column_name", "a");
+  metadata.update_columns(add("kind", "regular").add("type", "list<list<>>").row().get());
+
+  Metadata::SchemaSnapshot schema(snapshot());
+  const ColumnMetadata* column = schema.get_keyspace("ks")->get_table("t")->get_column("a");
+  ASSERT_TRUE(column != NULL);
+  ASSERT_TRUE(column->data_type()->is_custom());
+  EXPECT_EQ("list<list<>>", static_cast<const CustomType&>(*column->data_type()).class_name());
+}
+
+TEST_F(SchemaRowsUnitTest, KeyPositions) {
+  add_table();
+  // Two columns with the same position
+  String body(int32(CASS_RESULT_KIND_ROWS) + int32(CASS_RESULT_FLAG_GLOBAL_TABLESPEC) + int32(5) +
+              string("system_schema") + string("columns"));
+  const char* names[] = { "keyspace_name", "table_name", "column_name", "kind", "type" };
+  for (int i = 0; i < 5; ++i) body.append(string(names[i]) + uint16(CASS_VALUE_TYPE_VARCHAR));
+  body.append(int32(2));
+  for (int i = 0; i < 2; ++i) {
+    body.append(bytes("ks") + bytes("t") + bytes(i == 0 ? "a" : "b") + bytes("partition_key") +
+                bytes("int"));
+  }
+  metadata.update_columns(decode_result(body).get());
+
+  Metadata::SchemaSnapshot schema(snapshot());
+  const TableMetadata* table = schema.get_keyspace("ks")->get_table("t");
+  ASSERT_EQ(1u, table->columns().size());
+  EXPECT_EQ("b", table->columns()[0]->name());
+}
+
+TEST_F(SchemaRowsUnitTest, Indexes) {
+  const String map(uint16(CASS_VALUE_TYPE_MAP) + uint16(CASS_VALUE_TYPE_VARCHAR) +
+                   uint16(CASS_VALUE_TYPE_VARCHAR));
+  add_table();
+  add("keyspace_name", "ks").add("table_name", "t").add("index_name", "i").add("kind", "KEYS");
+  metadata.update_indexes(add_null("options", map).row().get());
+
+  // Two indexes of a table that doesn't exist
+  add("keyspace_name", "ks").add("table_name", "unknown").add("index_name", "i");
+  metadata.update_indexes(add("options", int32(0), map).row(2).get());
+
+  Metadata::SchemaSnapshot schema(snapshot());
+  const IndexMetadata* index = schema.get_keyspace("ks")->get_table("t")->get_index("i");
+  ASSERT_TRUE(index != NULL);
+  EXPECT_FALSE(index->options()->is_valid());
+}
+
+TEST_F(SchemaRowsUnitTest, Aggregates) {
+  const String list(uint16(CASS_VALUE_TYPE_LIST) + uint16(CASS_VALUE_TYPE_VARCHAR));
+  add("keyspace_name", "ks").add("aggregate_name", "a").add("argument_types", int32(0), list);
+  add_null("state_type").add("state_func", "f").add("final_func", "g");
+  metadata.update_aggregates(row().get());
+
+  Metadata::SchemaSnapshot schema(snapshot());
+  const AggregateMetadata* aggregate = schema.get_keyspace("ks")->get_aggregate("a()");
+  ASSERT_TRUE(aggregate != NULL);
+  EXPECT_FALSE(aggregate->state_type());
+  EXPECT_FALSE(aggregate->state_func());
+}
+
+TEST_F(SchemaRowsUnitTest, AggregateInitialCondition) {
+  set_version(VersionNumber(2, 2, 0));
+  const String signature(uint16(CASS_VALUE_TYPE_LIST) + uint16(CASS_VALUE_TYPE_VARCHAR));
+  const String values[] = { int32(1) + bytes(int32(7)), int32(100) + bytes(int32(7)) };
+  for (int i = 0; i < 2; ++i) {
+    add("keyspace_name", "ks").add("aggregate_name", i == 0 ? "a" : "invalid");
+    add("signature", int32(0), signature);
+    add("state_type", "org.apache.cassandra.db.marshal.ListType("
+                      "org.apache.cassandra.db.marshal.Int32Type)");
+    add("initcond", values[i], uint16(CASS_VALUE_TYPE_BLOB));
+    metadata.update_aggregates(row().get());
+  }
+
+  Metadata::SchemaSnapshot schema(snapshot());
+  const KeyspaceMetadata* keyspace = schema.get_keyspace("ks");
+  ASSERT_TRUE(keyspace->get_aggregate("a()") != NULL);
+  EXPECT_EQ(1, keyspace->get_aggregate("a()")->init_cond().count());
+  ASSERT_TRUE(keyspace->get_aggregate("invalid()") != NULL);
+  EXPECT_FALSE(keyspace->get_aggregate("invalid()")->init_cond().is_valid());
+}
+
+TEST_F(SchemaRowsUnitTest, AggregateWithoutSignature) {
+  const String list(uint16(CASS_VALUE_TYPE_LIST) + uint16(CASS_VALUE_TYPE_VARCHAR));
+  add("keyspace_name", "ks").add("aggregate_name", "a").add_null("argument_types", list);
+  metadata.update_aggregates(row().get());
+  add("keyspace_name", "ks").add("aggregate_name", "a").add("argument_types", "text");
+  metadata.update_aggregates(row().get());
+
+  Metadata::SchemaSnapshot schema(snapshot());
+  EXPECT_TRUE(schema.get_keyspace("ks")->get_aggregate("a()") == NULL);
+}
+
+TEST_F(SchemaRowsUnitTest, ComparatorWithoutTypes) {
+  set_version(VersionNumber(1, 2, 0));
+  add("keyspace_name", "ks").add("columnfamily_name", "t");
+  add("key_validator", "org.apache.cassandra.db.marshal.UTF8Type");
+  add("comparator", "org.apache.cassandra.db.marshal.CompositeType("
+                    "org.apache.cassandra.db.marshal.ColumnToCollectionType(6d:"
+                    "org.apache.cassandra.db.marshal.ListType("
+                    "org.apache.cassandra.db.marshal.UTF8Type)))");
+  metadata.update_tables(row().get());
+
+  add("keyspace_name", "ks").add("columnfamily_name", "t").add("column_name", "c");
+  metadata.update_columns(add("validator", "org.apache.cassandra.db.marshal.UTF8Type").row().get());
+
+  Metadata::SchemaSnapshot schema(snapshot());
+  const TableMetadata* table = schema.get_keyspace("ks")->get_table("t");
+  ASSERT_TRUE(table != NULL);
+  EXPECT_EQ(1u, table->partition_key().size());
+  EXPECT_EQ(0u, table->clustering_key().size());
+}
+
+TEST_F(SchemaRowsUnitTest, EmptyKeyspaceName) {
+  add("keyspace_name", "").add("table_name", "t");
+  metadata.update_tables(row().get());
+
+  Metadata::SchemaSnapshot schema(snapshot());
+  ASSERT_TRUE(schema.get_keyspace("") != NULL);
+  EXPECT_TRUE(schema.get_keyspace("")->get_table("t") != NULL);
+}
+
+TEST_F(SchemaRowsUnitTest, Json) {
+  set_version(VersionNumber(2, 1, 0));
+  add("keyspace_name", "ks").add("columnfamily_name", "t");
+  add("key_aliases", "[1, 2]").add("compression_parameters", "{\"a\": 1}");
+  add("column_aliases", String(100000, '['));
+  metadata.update_tables(row().get());
+
+  Metadata::SchemaSnapshot schema(snapshot());
+  const TableMetadata* table = schema.get_keyspace("ks")->get_table("t");
+  ASSERT_TRUE(table != NULL);
+  EXPECT_FALSE(table->get_field("key_aliases")->is_valid());
+  EXPECT_FALSE(table->get_field("compression_parameters")->is_valid());
 }
