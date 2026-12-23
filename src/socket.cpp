@@ -19,7 +19,7 @@
 #include "logger.hpp"
 #include "segment.hpp"
 
-#define SSL_READ_SIZE 8192
+#define SSL_READ_SIZE (16 * 1024) // The maximum size of the data in a TLS record
 #define SSL_WRITE_SIZE 8192
 #define SSL_ENCRYPTED_BUFS_COUNT 16
 
@@ -176,19 +176,26 @@ SocketWriteBase* SslSocketHandler::new_pending_write(Socket* socket) {
   return new SslSocketWrite(socket, ssl_session_.get());
 }
 
-void SslSocketHandler::alloc_buffer(size_t suggested_size, uv_buf_t* buf) {
-  buf->base = ssl_session_->incoming().peek_writable(&suggested_size);
-  buf->len = suggested_size;
+void SslSocketHandler::on_read(Socket* socket, ssize_t nread, const uv_buf_t* buf) {
+  if (nread >= 0) {
+    ssl_session_->incoming().attach(buf->base, nread);
+    decrypt(socket);
+    // A record without application data can end the loop before all data is read.
+    ssl_session_->incoming().detach();
+  }
+  free_buffer(buf);
 }
 
-void SslSocketHandler::on_read(Socket* socket, ssize_t nread, const uv_buf_t* buf) {
-  if (nread < 0) return;
-
-  ssl_session_->incoming().commit(nread);
+void SslSocketHandler::decrypt(Socket* socket) {
   char decrypted[SSL_READ_SIZE];
   int rc = 0;
-  while ((rc = ssl_session_->decrypt(decrypted, sizeof(decrypted))) > 0) {
-    on_ssl_read(socket, decrypted, rc);
+  while (!socket->is_closing()) {
+    size_t size = 0;
+    char* pos = decrypt_position(&size);
+    if (pos == NULL || size < SSL_READ_SIZE) pos = decrypted;
+    rc = ssl_session_->decrypt(pos, SSL_READ_SIZE);
+    if (rc <= 0) break;
+    on_ssl_read(socket, pos, rc);
   }
   if (rc <= 0 && ssl_session_->has_error()) {
     if (ssl_session_->error_code() == CASS_ERROR_SSL_CLOSED) {

@@ -309,6 +309,130 @@ public:
     connection->flush();
   }
 
+  void check_shared_read_buffer(bool is_ssl) {
+    mockssandra::SimpleCluster cluster(simple());
+    ConnectionSettings settings;
+    if (is_ssl) settings = use_ssl(&cluster);
+    ASSERT_EQ(cluster.start_all(), 0);
+
+    EventLoop event_loop;
+    loop()->data = &event_loop;
+
+    State states[10];
+    Vector<Connector::Ptr> connectors;
+    for (size_t i = 0; i < 10; ++i) {
+      connectors.push_back(Connector::Ptr(
+          new Connector(Host::Ptr(new Host(Address("127.0.0.1", PORT))), PROTOCOL_VERSION,
+                        bind_callback(on_connection_connected, &states[i]))));
+      connectors[i]->with_settings(settings)->connect(loop());
+    }
+
+    uv_run(loop(), UV_RUN_DEFAULT);
+    loop()->data = NULL;
+
+    for (size_t i = 0; i < 10; ++i) {
+      EXPECT_EQ(states[i].status, STATUS_SUCCESS);
+    }
+    EXPECT_EQ(event_loop.read_buffers()->size(), 1u);
+  }
+
+  // Sends a response and an event at once, so that the last TLS record has the end of the response
+  // and the event.
+  class SendResultAndEvent : public mockssandra::Action {
+  public:
+    virtual void on_run(mockssandra::Request* request) const {
+      const String result(String("\0\0\0\1", 4) + String(40000, 0)); // Void
+      const String event(mockssandra::StatusChangeEvent::encode(mockssandra::StatusChangeEvent::UP,
+                                                                Address("127.0.0.1", PORT)));
+      request->client()->write(message(request->stream(), CQL_OPCODE_RESULT, result) +
+                               message(-1, CQL_OPCODE_EVENT, event));
+    }
+
+  private:
+    static String message(int16_t stream, int8_t opcode, const String& body) {
+      String result("\x84\0", 2); // Version and flags
+      result.push_back(static_cast<char>(stream >> 8));
+      result.push_back(static_cast<char>(stream));
+      result.push_back(opcode);
+      const size_t size = body.size();
+      for (int shift = 24; shift >= 0; shift -= 8) {
+        result.push_back(static_cast<char>(size >> shift));
+      }
+      return result + body;
+    }
+  };
+
+  class EventListener : public ConnectionListener {
+  public:
+    EventListener()
+        : event_count(0) {}
+
+    virtual void on_event(const EventResponse::Ptr& response) {
+      EXPECT_EQ(response->status_change(), EventResponse::UP);
+      ++event_count;
+    }
+
+    State state;
+    int event_count;
+  };
+
+  // Sends another request after the response.
+  class FirstRequestCallback : public SimpleRequestCallback {
+  public:
+    FirstRequestCallback(Connection* connection, ConnectionUnitTest::State* state)
+        : SimpleRequestCallback("result and event")
+        , state_(state)
+        , connection_(connection) {}
+
+    virtual void on_internal_set(ResponseMessage* response) {
+      EXPECT_EQ(response->opcode(), CQL_OPCODE_RESULT);
+      connection_->write_and_flush(ConnectionUnitTest::RequestCallback::Ptr(
+          new ConnectionUnitTest::RequestCallback(connection_, state_)));
+    }
+
+    virtual void on_internal_error(CassError code, const String& message) {
+      ADD_FAILURE() << message;
+      connection_->close();
+    }
+
+    virtual void on_internal_timeout() {
+      ADD_FAILURE() << "Request timed out";
+      connection_->close();
+    }
+
+  private:
+    ConnectionUnitTest::State* state_;
+    Connection* connection_;
+  };
+
+  static void on_connected_result_and_event(Connector* connector, EventListener* listener) {
+    ASSERT_TRUE(connector->is_ok());
+    State* state = &listener->state;
+    state->connection = connector->release_connection();
+    state->connection->set_listener(listener);
+    state->connection->write_and_flush(
+        FirstRequestCallback::Ptr(new FirstRequestCallback(state->connection.get(), state)));
+  }
+
+  void check_close_during_large_response(bool is_ssl) {
+    mockssandra::SimpleRequestHandlerBuilder builder;
+    builder.on(mockssandra::OPCODE_QUERY).execute(new SendPartOfResult());
+    mockssandra::SimpleCluster cluster(builder.build());
+    ConnectionSettings settings;
+    if (is_ssl) settings = use_ssl(&cluster);
+    ASSERT_EQ(cluster.start_all(), 0);
+
+    State state;
+    Connector::Ptr connector(new Connector(Host::Ptr(new Host(Address("127.0.0.1", PORT))),
+                                           PROTOCOL_VERSION,
+                                           bind_callback(on_connection_connected, &state)));
+    connector->with_settings(settings)->connect(loop());
+
+    uv_run(loop(), UV_RUN_DEFAULT);
+
+    EXPECT_EQ(state.status, STATUS_ERROR);
+  }
+
   static void on_connection_error_code(Connector* connector,
                                        Connector::ConnectionError* error_code) {
     if (!connector->is_ok()) {
@@ -547,47 +671,35 @@ TEST_F(ConnectionUnitTest, SslLargeResponses) {
   EXPECT_EQ(remaining, 0);
 }
 
-TEST_F(ConnectionUnitTest, CloseDuringLargeResponse) {
+TEST_F(ConnectionUnitTest, SslResultAndEvent) {
   mockssandra::SimpleRequestHandlerBuilder builder;
-  builder.on(mockssandra::OPCODE_QUERY).execute(new SendPartOfResult());
+  builder.on(mockssandra::OPCODE_QUERY)
+      .is_query("result and event")
+      .then(new SendResultAndEvent())
+      .void_result();
   mockssandra::SimpleCluster cluster(builder.build());
+  ConnectionSettings settings(use_ssl(&cluster));
   ASSERT_EQ(cluster.start_all(), 0);
 
-  State state;
+  EventListener listener;
   Connector::Ptr connector(new Connector(Host::Ptr(new Host(Address("127.0.0.1", PORT))),
                                          PROTOCOL_VERSION,
-                                         bind_callback(on_connection_connected, &state)));
-  connector->connect(loop());
+                                         bind_callback(on_connected_result_and_event, &listener)));
+  connector->with_settings(settings)->connect(loop());
 
   uv_run(loop(), UV_RUN_DEFAULT);
 
-  EXPECT_EQ(state.status, STATUS_ERROR);
+  EXPECT_EQ(listener.state.status, STATUS_SUCCESS);
+  EXPECT_EQ(listener.event_count, 1);
 }
 
-TEST_F(ConnectionUnitTest, SharedReadBuffer) {
-  mockssandra::SimpleCluster cluster(simple());
-  ASSERT_EQ(cluster.start_all(), 0);
+TEST_F(ConnectionUnitTest, CloseDuringLargeResponse) { check_close_during_large_response(false); }
 
-  EventLoop event_loop;
-  loop()->data = &event_loop;
+TEST_F(ConnectionUnitTest, SslCloseDuringLargeResponse) { check_close_during_large_response(true); }
 
-  State states[10];
-  Vector<Connector::Ptr> connectors;
-  for (size_t i = 0; i < 10; ++i) {
-    connectors.push_back(Connector::Ptr(
-        new Connector(Host::Ptr(new Host(Address("127.0.0.1", PORT))), PROTOCOL_VERSION,
-                      bind_callback(on_connection_connected, &states[i]))));
-    connectors[i]->connect(loop());
-  }
+TEST_F(ConnectionUnitTest, SharedReadBuffer) { check_shared_read_buffer(false); }
 
-  uv_run(loop(), UV_RUN_DEFAULT);
-  loop()->data = NULL;
-
-  for (size_t i = 0; i < 10; ++i) {
-    EXPECT_EQ(states[i].status, STATUS_SUCCESS);
-  }
-  EXPECT_EQ(event_loop.read_buffers()->size(), 1u);
-}
+TEST_F(ConnectionUnitTest, SslSharedReadBuffer) { check_shared_read_buffer(true); }
 
 TEST_F(ConnectionUnitTest, Refused) {
   // Don't start cluster

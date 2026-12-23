@@ -81,6 +81,8 @@ public:
 
   RingBuffer()
       : length_(0)
+      , attached_data_(NULL)
+      , attached_size_(0)
       , read_head_(&head_)
       , write_head_(&head_) {
     // Loop head
@@ -110,7 +112,7 @@ public:
   size_t peek_multiple(Position pos, SmallVector<uv_buf_t, N>* bufs);
 
   // Find first appearance of `delim` in buffer or `limit` if `delim`
-  // wasn't found.
+  // wasn't found. Attached data isn't searched.
   size_t index_of(char delim, size_t limit);
 
   // Discard all available data
@@ -126,11 +128,23 @@ public:
   // Commit reserved data
   void commit(size_t size);
 
+  // Attach data that's read after the data in the buffer. It isn't copied, so
+  // it must be valid until it's detached
+  void attach(const char* data, size_t size) {
+    attached_data_ = data;
+    attached_size_ = size;
+  }
+
+  // Detach the attached data. The part that wasn't read is copied to the buffer
+  void detach();
+
   // Return size of buffer in bytes
-  size_t inline length() { return length_; }
+  size_t inline length() { return length_ + attached_size_; }
 
 private:
   size_t length_;
+  const char* attached_data_;
+  size_t attached_size_;
   Buffer head_;
   Buffer* read_head_;
   Buffer* write_head_;

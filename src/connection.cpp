@@ -117,6 +117,12 @@ void SslConnectionHandler::on_ssl_read(Socket* socket, char* buf, size_t size) {
   connection_->on_read(buf, size);
 }
 
+char* SslConnectionHandler::decrypt_position(size_t* size) {
+  char* pos = NULL;
+  *size = connection_->remaining_read(&pos);
+  return pos;
+}
+
 void SslConnectionHandler::on_write(Socket* socket, int status, SocketRequest* request) {
   connection_->on_write(status, static_cast<RequestCallback*>(request));
 }
