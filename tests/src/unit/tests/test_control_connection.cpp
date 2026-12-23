@@ -267,6 +267,78 @@ public:
     ControlConnection::Ptr connection_;
   };
 
+  // Responds with a result to the queries of a table.
+  class SendResult : public mockssandra::Action {
+  public:
+    SendResult(const String& table, const String& body)
+        : table_(table)
+        , body_(body) {}
+
+    virtual void on_run(mockssandra::Request* request) const {
+      String query;
+      mockssandra::QueryParameters params;
+      if (request->decode_query(&query, &params) && query.find(table_) != String::npos) {
+        request->write(mockssandra::OPCODE_RESULT, body_);
+      } else {
+        run_next(request);
+      }
+    }
+
+  private:
+    const String table_;
+    const String body_;
+  };
+
+  // Two rows, and the second one is shorter than its value.
+  static String damaged_row() {
+    String body(mockssandra::ResultSet::Builder("keyspace", "table")
+                    .column("column", mockssandra::Type::text())
+                    .row(mockssandra::Row::Builder().text("a").build())
+                    .row(mockssandra::Row::Builder().text("b").build())
+                    .build()
+                    .encode(PROTOCOL_VERSION));
+    body[body.size() - 2] = 2; // The length of "b"
+    return body;
+  }
+
+  static String without_metadata() {
+    String body;
+    mockssandra::encode_int32(mockssandra::RESULT_ROWS, &body);
+    mockssandra::encode_int32(mockssandra::RESULT_FLAG_NO_METADATA, &body);
+    mockssandra::encode_int32(1, &body);  // Column count
+    mockssandra::encode_int32(1, &body);  // Row count
+    mockssandra::encode_int32(-1, &body); // Null
+    return body;
+  }
+
+  static String void_result() {
+    String body;
+    mockssandra::encode_int32(mockssandra::RESULT_VOID, &body);
+    return body;
+  }
+
+  void check_invalid_result(const String& table, const String& body,
+                            ControlConnector::ControlConnectionError expected) {
+    mockssandra::SimpleRequestHandlerBuilder builder;
+    builder.on(mockssandra::OPCODE_QUERY)
+        .execute(new SendResult(table, body))
+        .system_local()
+        .system_peers()
+        .empty_rows_result(1);
+    mockssandra::SimpleCluster cluster(builder.build());
+    ASSERT_EQ(cluster.start_all(), 0);
+
+    ControlConnector::ControlConnectionError error_code(ControlConnector::CONTROL_CONNECTION_OK);
+    ControlConnector::Ptr connector(
+        new ControlConnector(Host::Ptr(new Host(Address("127.0.0.1", PORT))), PROTOCOL_VERSION,
+                             bind_callback(on_connection_error_code, &error_code)));
+    connector->connect(loop());
+
+    uv_run(loop(), UV_RUN_DEFAULT);
+
+    EXPECT_EQ(expected, error_code);
+  }
+
   static void on_connection_event(ControlConnector* connector, EventListener* listener) {
     listener->trigger_events(connector->release_connection());
   }
@@ -567,6 +639,16 @@ TEST_F(ControlConnectionUnitTest, EventDuringStartup) {
   const RecordedEvent& event1 = listener.find_event(RecordedEvent::NODE_UP);
   EXPECT_EQ(RecordedEvent::NODE_UP, event1.type);
   EXPECT_EQ(address, event1.host->address());
+}
+
+TEST_F(ControlConnectionUnitTest, InvalidSystemTables) {
+  const String bodies[] = { damaged_row(), without_metadata(), void_result() };
+  for (int i = 0; i < 3; ++i) {
+    check_invalid_result("system.peers", bodies[i],
+                         ControlConnector::CONTROL_CONNECTION_ERROR_HOSTS);
+    check_invalid_result("system_schema.tables", bodies[i],
+                         ControlConnector::CONTROL_CONNECTION_ERROR_SCHEMA);
+  }
 }
 
 TEST_F(ControlConnectionUnitTest, InvalidProtocol) {

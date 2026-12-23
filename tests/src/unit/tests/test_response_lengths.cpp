@@ -392,6 +392,32 @@ TEST_F(SchemaRowsUnitTest, Indexes) {
   EXPECT_FALSE(index->options()->is_valid());
 }
 
+TEST_F(SchemaRowsUnitTest, UserTypes) {
+  const String list(uint16(CASS_VALUE_TYPE_LIST) + uint16(CASS_VALUE_TYPE_VARCHAR));
+  const String names(int32(2) + bytes("a") + bytes("b"));
+  const String types[] = {
+    int32(2) + bytes("int") + bytes("int"),
+    int32(1) + bytes("int"),
+    int32(3) + bytes("int") + bytes("int") + bytes("int"),
+    int32(2) + bytes("int") + int32(-1),
+    int32(2) + bytes("int") + bytes("list<list<>>"),
+    int32(2) + bytes("int") + int32(100) + "int" // Longer than the list
+  };
+  for (int i = 0; i < 6; ++i) {
+    add("keyspace_name", "ks").add("type_name", String(1, 'a' + i)).add("field_names", names, list);
+    metadata.update_user_types(add("field_types", types[i], list).row().get());
+  }
+
+  // Only the first type is valid
+  Metadata::SchemaSnapshot schema(snapshot());
+  const KeyspaceMetadata* keyspace = schema.get_keyspace("ks");
+  ASSERT_TRUE(keyspace->get_user_type("a") != NULL);
+  EXPECT_EQ(2u, keyspace->get_user_type("a")->fields().size());
+  for (int i = 1; i < 6; ++i) {
+    EXPECT_TRUE(keyspace->get_user_type(String(1, 'a' + i)) == NULL) << i;
+  }
+}
+
 TEST_F(SchemaRowsUnitTest, Aggregates) {
   const String list(uint16(CASS_VALUE_TYPE_LIST) + uint16(CASS_VALUE_TYPE_VARCHAR));
   add("keyspace_name", "ks").add("aggregate_name", "a").add("argument_types", int32(0), list);

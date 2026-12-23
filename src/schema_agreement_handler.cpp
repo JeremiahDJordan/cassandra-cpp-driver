@@ -49,6 +49,12 @@ bool SchemaAgreementHandler::on_set(const ChainedRequestCallback::Ptr& callback)
   StringRef current_version;
 
   ResultResponse::Ptr local_result(callback->result("local"));
+  ResultResponse::Ptr peers_result(callback->result("peers"));
+  if ((local_result && !has_valid_rows(local_result.get())) ||
+      (peers_result && !has_valid_rows(peers_result.get()))) {
+    return false; // Not all versions are known
+  }
+
   if (local_result && local_result->row_count() > 0) {
     const Row* row = &local_result->first_row();
 
@@ -60,7 +66,6 @@ bool SchemaAgreementHandler::on_set(const ChainedRequestCallback::Ptr& callback)
     LOG_DEBUG("No row found in %s's local system table", host()->address_string().c_str());
   }
 
-  ResultResponse::Ptr peers_result(callback->result("peers"));
   if (peers_result) {
     ResultIterator rows(peers_result.get());
     while (rows.next()) {

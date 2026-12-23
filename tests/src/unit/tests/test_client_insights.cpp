@@ -112,7 +112,7 @@ public:
             new InsightsRpcQuery(rpc_payload_latch_)) // Allow RPC calls to be stored in cluster
         .is_query("wait")
         .then(mockssandra::Action::Builder().wait(2000).void_result()) // Allow queries to build up
-        .void_result();
+        .empty_rows_result(1);
 
     return builder.build();
   }

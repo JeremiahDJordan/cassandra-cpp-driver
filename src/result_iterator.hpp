@@ -54,6 +54,20 @@ private:
   Row row_;
 };
 
+/**
+ * Check that a result has rows with metadata, and that all of them can be decoded.
+ *
+ * @param result
+ * @return false if the result has no metadata or a damaged row.
+ */
+inline bool has_valid_rows(const ResultResponse* result) {
+  if (result->kind() != CASS_RESULT_KIND_ROWS || result->no_metadata()) return false;
+  ResultIterator rows(result);
+  while (rows.next()) {
+  }
+  return rows.error_code() == CASS_OK;
+}
+
 }}} // namespace datastax::internal::core
 
 #endif
