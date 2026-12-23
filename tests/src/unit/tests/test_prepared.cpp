@@ -478,6 +478,8 @@ void PreparedNewMetadataUnitTest::execute(bool has_more_pages) {
   mockssandra::SimpleRequestHandlerBuilder builder;
   builder.on(OPCODE_PREPARE).execute(new ChangedColumns::Prepare());
   builder.on(OPCODE_EXECUTE).execute(new ChangedColumns::Execute(has_more_pages, &executions));
+  // Protocol v5 needs a release version of at least 4.0.
+  builder.on(OPCODE_QUERY).system_local_dse().system_peers_dse().empty_rows_result(1);
 
   mockssandra::SimpleCluster cluster(builder.build());
   ASSERT_EQ(cluster.start_all(), 0);

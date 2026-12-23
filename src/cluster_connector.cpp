@@ -63,6 +63,7 @@ ClusterConnector::ClusterConnector(const AddressVec& contact_points,
     : remaining_connector_count_(0)
     , contact_points_(contact_points)
     , protocol_version_(protocol_version)
+    , is_protocol_v5_unsupported_(false)
     , listener_(NULL)
     , event_loop_(NULL)
     , random_(NULL)
@@ -205,6 +206,15 @@ void ClusterConnector::on_connect(ControlConnector* connector) {
   // Otherwise, initialize the cluster and handle errors.
   if (connector->is_ok()) {
     const HostMap& hosts(connector->hosts());
+
+    // The protocol version is used for all hosts.
+    if (connector->protocol_version() == CASS_PROTOCOL_VERSION_V5 &&
+        (is_protocol_v5_unsupported_ || !have_protocol_v5(hosts))) {
+      is_protocol_v5_unsupported_ = true;
+      internal_connect(connector->address(), CASS_PROTOCOL_VERSION_V4);
+      return;
+    }
+
     LoadBalancingPolicy::Vec policies;
 
     HostMap::const_iterator host_it = hosts.find(connector->address());
@@ -286,10 +296,18 @@ void ClusterConnector::on_connect(ControlConnector* connector) {
       on_error(CLUSTER_ERROR_INVALID_PROTOCOL, "Unable to find supported protocol version");
       return;
     }
-    LOG_INFO("Host %s does not support protocol version %s. "
-             "Trying protocol version %s...",
-             connector->address().to_string().c_str(),
-             connector->protocol_version().to_string().c_str(), lower_version.to_string().c_str());
+    if (connector->protocol_version() == CASS_PROTOCOL_VERSION_V5) {
+      is_protocol_v5_unsupported_ = true;
+      LOG_WARN("Host %s doesn't support protocol version v5. Using protocol version v4 for all "
+               "hosts.",
+               connector->address().to_string().c_str());
+    } else {
+      LOG_INFO("Host %s does not support protocol version %s. "
+               "Trying protocol version %s...",
+               connector->address().to_string().c_str(),
+               connector->protocol_version().to_string().c_str(),
+               lower_version.to_string().c_str());
+    }
     internal_connect(connector->address(), lower_version);
   } else if (connector->is_ssl_error()) {
     ssl_error_code_ = connector->ssl_error_code();
@@ -301,4 +319,19 @@ void ClusterConnector::on_connect(ControlConnector* connector) {
            "The control connector should have an error and not be canceled");
     on_error(CLUSTER_ERROR_NO_HOSTS_AVAILABLE, connector->error_message());
   }
+}
+
+bool ClusterConnector::have_protocol_v5(const HostMap& hosts) {
+  for (HostMap::const_iterator it = hosts.begin(), end = hosts.end(); it != end; ++it) {
+    const VersionNumber& version = it->second->server_version();
+    // The version is 0.0.0 if it isn't known.
+    if (version >= VersionNumber(1, 0, 0) && version < VersionNumber(4, 0, 0)) {
+      LOG_WARN("Host %s runs Cassandra %d.%d, which doesn't support protocol version v5. Using "
+               "protocol version v4 for all hosts.",
+               it->second->address_string().c_str(), version.major_version(),
+               version.minor_version());
+      return false;
+    }
+  }
+  return true;
 }

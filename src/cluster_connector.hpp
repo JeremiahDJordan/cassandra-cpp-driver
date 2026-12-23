@@ -150,6 +150,8 @@ private:
   void on_resolve(ClusterMetadataResolver* resolver);
   void on_connect(ControlConnector* connector);
 
+  static bool have_protocol_v5(const HostMap& hosts);
+
 private:
   class ConnectorMap : public DenseHashMap<Address, ControlConnector::Ptr> {
   public:
@@ -166,6 +168,7 @@ private:
   size_t remaining_connector_count_;
   AddressVec contact_points_;
   ProtocolVersion protocol_version_;
+  bool is_protocol_v5_unsupported_; // By at least one host
   ClusterListener* listener_;
   EventLoop* event_loop_;
   Random* random_;

@@ -323,6 +323,94 @@ public:
     String local_dc_;
   };
 
+  // Responds to the queries of the control connection with different Cassandra versions.
+  class ReleaseVersions : public mockssandra::Action {
+  public:
+    ReleaseVersions(const String& local, const String& peers)
+        : local_(local)
+        , peers_(peers) {}
+
+    virtual void on_run(mockssandra::Request* request) const {
+      using namespace mockssandra;
+      String query;
+      QueryParameters params;
+      if (!request->decode_query(&query, &params)) {
+        request->error(ERROR_PROTOCOL_ERROR, "Invalid query message");
+        return;
+      }
+      const bool is_local = query.find("system.local") != String::npos;
+      if (!is_local && query.find("system.peers") == String::npos) {
+        run_next(request);
+        return;
+      }
+      ResultSet::Builder builder = ResultSet::Builder("system", is_local ? "local" : "peers")
+                                       .column(is_local ? "key" : "peer", Type::inet())
+                                       .column("data_center", Type::text())
+                                       .column("rack", Type::text())
+                                       .column("release_version", Type::text())
+                                       .column("rpc_address", Type::inet());
+      Hosts hosts(request->hosts());
+      for (Hosts::const_iterator it = hosts.begin(), end = hosts.end(); it != end; ++it) {
+        if ((it->address == request->address()) == is_local) {
+          builder.row(mockssandra::Row::Builder()
+                          .inet(it->address)
+                          .text(it->dc)
+                          .text(it->rack)
+                          .text(is_local ? local_ : peers_)
+                          .inet(it->address)
+                          .build());
+        }
+      }
+      request->write(OPCODE_RESULT, builder.build().encode(request->version()));
+    }
+
+  private:
+    const String local_;
+    const String peers_;
+  };
+
+  // Responds to protocol v5 like Cassandra 3.11.
+  class BetaProtocolError : public mockssandra::Action {
+  public:
+    virtual void on_run(mockssandra::Request* request) const {
+      if (request->version() == 5) {
+        request->error(mockssandra::ERROR_PROTOCOL_ERROR,
+                       "Beta version of the protocol used (5/v5-beta), but USE_BETA flag is unset");
+      } else {
+        run_next(request);
+      }
+    }
+  };
+
+  // Only responds to protocol v5.
+  class IgnoreOtherVersions : public mockssandra::Action {
+  public:
+    virtual void on_run(mockssandra::Request* request) const {
+      if (request->version() == 5) run_next(request);
+    }
+  };
+
+  void check_v5_negotiation(const mockssandra::RequestHandler* request_handler,
+                            ProtocolVersion expected, size_t num_contact_points = 1) {
+    mockssandra::SimpleCluster cluster(request_handler, 3);
+    ASSERT_EQ(cluster.start_all(), 0);
+
+    AddressVec contact_points;
+    contact_points.push_back(Address("127.0.0.1", 9042));
+    if (num_contact_points > 1) contact_points.push_back(Address("127.0.0.2", 9042));
+
+    Future::Ptr connect_future(new Future());
+    ClusterConnector::Ptr connector(
+        new ClusterConnector(contact_points, CASS_PROTOCOL_VERSION_V5,
+                             bind_callback(on_connection_connected, connect_future.get())));
+
+    connector->connect(event_loop());
+
+    ASSERT_TRUE(connect_future->wait_for(WAIT_FOR_TIME));
+    EXPECT_FALSE(connect_future->error());
+    EXPECT_EQ(connector->protocol_version(), expected);
+  }
+
   static void on_connection_connected(ClusterConnector* connector, Future* future) {
     if (connector->is_ok()) {
       future->set();
@@ -715,6 +803,67 @@ TEST_F(ClusterUnitTest, ProtocolNegotiation) {
   EXPECT_FALSE(connect_future->error());
 
   EXPECT_EQ(connector->protocol_version(), PROTOCOL_VERSION - 1);
+}
+
+TEST_F(ClusterUnitTest, ProtocolV5) {
+  mockssandra::SimpleRequestHandlerBuilder builder;
+  builder.on(mockssandra::OPCODE_QUERY)
+      .execute(new ReleaseVersions("4.0.0", "5.0.6"))
+      .empty_rows_result(0);
+  check_v5_negotiation(builder.build(), CASS_PROTOCOL_VERSION_V5);
+}
+
+TEST_F(ClusterUnitTest, ProtocolV5WithOlderPeers) {
+  mockssandra::SimpleRequestHandlerBuilder builder;
+  builder.on(mockssandra::OPCODE_QUERY)
+      .execute(new ReleaseVersions("4.0.0", "3.11.19"))
+      .empty_rows_result(0);
+  check_v5_negotiation(builder.build(), CASS_PROTOCOL_VERSION_V4);
+}
+
+TEST_F(ClusterUnitTest, ProtocolV5NotSupported) {
+  mockssandra::SimpleRequestHandlerBuilder builder;
+  builder.with_supported_protocol_versions(3, 4);
+  check_v5_negotiation(builder.build(), CASS_PROTOCOL_VERSION_V4);
+}
+
+TEST_F(ClusterUnitTest, ProtocolV5IsBeta) {
+  mockssandra::SimpleRequestHandlerBuilder builder;
+  builder.on(mockssandra::OPCODE_OPTIONS).execute(new BetaProtocolError()).supported();
+  check_v5_negotiation(builder.build(), CASS_PROTOCOL_VERSION_V4);
+}
+
+TEST_F(ClusterUnitTest, ProtocolV5NotSupportedByOtherContactPoint) {
+  // The first node accepts v5 while the second node, which refused v5, hasn't answered v4 yet.
+  mockssandra::SimpleRequestHandlerBuilder builder;
+  builder.on(mockssandra::OPCODE_OPTIONS)
+      .is_address("127.0.0.2")
+      .then(mockssandra::Action::Builder().execute(new BetaProtocolError()).nop())
+      .wait(100)
+      .supported();
+  builder.on(mockssandra::OPCODE_QUERY)
+      .execute(new ReleaseVersions("4.0.0", "4.0.0"))
+      .empty_rows_result(0);
+  check_v5_negotiation(builder.build(), CASS_PROTOCOL_VERSION_V4, 2);
+}
+
+TEST_F(ClusterUnitTest, ProtocolV5WithOlderPeersOfOtherContactPoint) {
+  // The first node, which doesn't know about the older host, accepts v5 while the second node
+  // hasn't answered v4 yet.
+  mockssandra::SimpleRequestHandlerBuilder builder;
+  builder.on(mockssandra::OPCODE_OPTIONS)
+      .is_address("127.0.0.2")
+      .then(mockssandra::Action::Builder().execute(new IgnoreOtherVersions()).supported())
+      .wait(100)
+      .supported();
+  builder.on(mockssandra::OPCODE_QUERY)
+      .is_address("127.0.0.2")
+      .then(mockssandra::Action::Builder()
+                .execute(new ReleaseVersions("4.0.0", "3.11.19"))
+                .empty_rows_result(0))
+      .execute(new ReleaseVersions("4.0.0", "4.0.0"))
+      .empty_rows_result(0);
+  check_v5_negotiation(builder.build(), CASS_PROTOCOL_VERSION_V4, 2);
 }
 
 TEST_F(ClusterUnitTest, NoSupportedProtocols) {

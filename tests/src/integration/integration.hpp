@@ -133,8 +133,13 @@
     }                                                                               \
   } while (0)
 
+/* Protocol version v5 isn't the default, so this also sets it for the next clusters of the test */
 #define CHECK_PROTOCOL_VERSION(version)            \
   do {                                             \
+    if (Options::is_cassandra() && this->server_version_ >= "4.0.0" && \
+        this->protocol_version_ < version) {       \
+      this->protocol_version_ = version;           \
+    }                                              \
     int proto_version = this->protocol_version_;   \
     if (proto_version < version) {                 \
       SKIP_TEST(                                   \
