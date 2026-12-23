@@ -1029,6 +1029,62 @@ struct CountRequests : public mockssandra::Action {
   Atomic<int>* count;
 };
 
+class SchemaChangeResult : public mockssandra::Action {
+public:
+  virtual void on_run(mockssandra::Request* request) const {
+    String body;
+    mockssandra::encode_int32(mockssandra::RESULT_SCHEMA_CHANGE, &body);
+    mockssandra::encode_string("CREATED", &body);
+    mockssandra::encode_string("KEYSPACE", &body);
+    mockssandra::encode_string("keyspace", &body);
+    request->write(mockssandra::OPCODE_RESULT, body);
+  }
+};
+
+TEST_F(SessionUnitTest, SetKeyspaceTimeoutBeforeSchemaAgreement) {
+  mockssandra::Action::Builder create_with_delay;
+  create_with_delay.wait(200).execute(new SchemaChangeResult());
+
+  mockssandra::SimpleRequestHandlerBuilder builder;
+  builder.on(mockssandra::OPCODE_QUERY)
+      .system_local()
+      .system_peers()
+      .is_query("CREATE KEYSPACE")
+      .then(create_with_delay)
+      .is_query("USE foo")
+      .then(mockssandra::Action::Builder()
+                .is_address("127.0.0.1")
+                .then(mockssandra::Action::Builder().no_result())
+                .use_keyspace("foo"))
+      .empty_rows_result(1);
+  mockssandra::SimpleCluster cluster(builder.build(), 2);
+  ASSERT_EQ(cluster.start_all(), 0);
+
+  Config config;
+  config.contact_points().push_back(Address("127.0.0.1", 9042));
+  config.set_use_schema(false);
+
+  Session session;
+  connect(config, &session);
+
+  QueryRequest::Ptr create_request(new QueryRequest("CREATE KEYSPACE", 0));
+  create_request->set_host(Address("127.0.0.1", 9042));
+  create_request->set_request_timeout_ms(500); // Also for the schema agreement queries
+  Future::Ptr create_future(session.execute(Request::ConstPtr(create_request)));
+
+  // The keyspace changes before the queries for the schema agreement are written
+  QueryRequest::Ptr use_request(new QueryRequest("USE foo", 0));
+  use_request->set_host(Address("127.0.0.2", 9042));
+  Future::Ptr use_future(session.execute(Request::ConstPtr(use_request)));
+  EXPECT_TRUE(use_future->wait_for(WAIT_FOR_TIME));
+  EXPECT_FALSE(use_future->error());
+
+  EXPECT_TRUE(create_future->wait_for(WAIT_FOR_TIME));
+  EXPECT_FALSE(create_future->error());
+
+  close(&session);
+}
+
 TEST_F(SessionUnitTest, SetKeyspaceResponseAfterTimeout) {
   Atomic<int> count(0);
 
