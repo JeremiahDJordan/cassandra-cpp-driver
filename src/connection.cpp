@@ -23,6 +23,10 @@
 #include "request.hpp"
 #include "result_response.hpp"
 
+#include <algorithm>
+
+#define MAX_BODY_READ_SIZE (1024 * 1024)
+
 using namespace datastax;
 using namespace datastax::internal::core;
 
@@ -73,9 +77,22 @@ class NopConnectionListener : public ConnectionListener {
 
 static NopConnectionListener nop_listener__;
 
+void ConnectionHandler::alloc_buffer(size_t suggested_size, uv_buf_t* buf) {
+  // Read large remaining bodies directly into the response buffer.
+  char* pos = NULL;
+  size_t remaining = connection_->response_->remaining_body(&pos);
+  is_reading_body_ = remaining >= suggested_size;
+  if (is_reading_body_) {
+    *buf = uv_buf_init(
+        pos, static_cast<unsigned int>(std::min<size_t>(remaining, MAX_BODY_READ_SIZE)));
+  } else {
+    SocketHandler::alloc_buffer(suggested_size, buf);
+  }
+}
+
 void ConnectionHandler::on_read(Socket* socket, ssize_t nread, const uv_buf_t* buf) {
-  connection_->on_read(buf->base, nread);
-  free_buffer(buf);
+  if (nread > 0) connection_->on_read(buf->base, nread);
+  if (!is_reading_body_) free_buffer(buf);
 }
 
 void ConnectionHandler::on_write(Socket* socket, int status, SocketRequest* request) {
@@ -245,6 +262,7 @@ void Connection::on_read(const char* buf, size_t size) {
       defunct();
       continue;
     }
+    pos += consumed; // Advance before releasing response_, which may own buf.
 
     if (response_->is_body_ready()) {
       ScopedPtr<ResponseMessage> response(response_.release());
@@ -301,7 +319,6 @@ void Connection::on_read(const char* buf, size_t size) {
       }
     }
     remaining -= consumed;
-    pos += consumed;
   }
 }
 

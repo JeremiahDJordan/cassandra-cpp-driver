@@ -36,14 +36,17 @@ class Connection;
 class ConnectionHandler : public SocketHandler {
 public:
   ConnectionHandler(Connection* connection)
-      : connection_(connection) {}
+      : connection_(connection)
+      , is_reading_body_(false) {}
 
+  virtual void alloc_buffer(size_t suggested_size, uv_buf_t* buf);
   virtual void on_read(Socket* socket, ssize_t nread, const uv_buf_t* buf);
   virtual void on_write(Socket* socket, int status, SocketRequest* request);
   virtual void on_close();
 
 private:
   Connection* connection_;
+  bool is_reading_body_;
 };
 
 /**

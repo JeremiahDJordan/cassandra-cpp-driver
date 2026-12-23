@@ -103,6 +103,15 @@ public:
 
   bool is_body_ready() const { return is_body_ready_; }
 
+  /**
+   * Get the remaining unread portion of the response body.
+   *
+   * @param pos Set to the next write position in the body buffer; can be passed to
+   * decode() after reading into it.
+   * @return The number of remaining bytes, or 0 if no body buffer is active.
+   */
+  size_t remaining_body(char** pos) const;
+
   ssize_t decode(const char* input, size_t size);
 
 private:
