@@ -122,7 +122,7 @@ private:
             http_client->response_body().substr(0, RESPONSE_BODY_TRUNCATE_LENGTH);
         if (http_client->content_type().find("json") != std::string::npos) {
           json::Document document;
-          document.Parse(http_client->response_body().c_str());
+          document.Parse<rapidjson::kParseIterativeFlag>(http_client->response_body().c_str());
           if (document.IsObject() && document.HasMember("message") &&
               document["message"].IsString()) {
             error_message = document["message"].GetString();
@@ -141,7 +141,7 @@ private:
 
   void parse_metadata(const String& response_body) {
     json::Document document;
-    document.Parse(response_body.c_str());
+    document.Parse<rapidjson::kParseIterativeFlag>(response_body.c_str());
 
     if (!document.IsObject()) {
       LOG_ERROR(METADATA_SERVER_ERROR "Metadata JSON is invalid");
@@ -171,6 +171,10 @@ private:
     int sni_port = METADATA_SERVER_PORT;
     Vector<String> tokens;
     explode(contact_info["sni_proxy_address"].GetString(), tokens, ':');
+    if (tokens.empty()) {
+      LOG_ERROR(METADATA_SERVER_ERROR "SNI proxy address is empty");
+      return;
+    }
     String sni_address = tokens[0];
     if (tokens.size() == 2) {
       IStringStream ss(tokens[1]);
