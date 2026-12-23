@@ -39,3 +39,32 @@ size_t ResultMetadata::get_indices(StringRef name, IndexVec* result) const {
 }
 
 void ResultMetadata::add(const ColumnDefinition& def) { defs_.add(def); }
+
+static StringRef append(StringRef value, char** pos) {
+  if (value.empty()) return StringRef();
+  StringRef copy(*pos, value.size());
+  *pos = std::copy(value.data(), value.data() + value.size(), *pos);
+  return copy;
+}
+
+ResultMetadata::Ptr ResultMetadata::copy() const {
+  size_t size = 0;
+  for (size_t i = 0; i < column_count(); ++i) {
+    const ColumnDefinition& def(defs_[i]);
+    size += def.name.size() + def.keyspace.size() + def.table.size();
+  }
+
+  RefBuffer::Ptr buffer(RefBuffer::create(size));
+  if (!buffer) return Ptr();
+  char* pos = buffer->data();
+  Ptr metadata(new ResultMetadata(column_count(), buffer));
+  for (size_t i = 0; i < column_count(); ++i) {
+    ColumnDefinition def;
+    def.name = append(defs_[i].name, &pos);
+    def.keyspace = append(defs_[i].keyspace, &pos);
+    def.table = append(defs_[i].table, &pos);
+    def.data_type = defs_[i].data_type;
+    metadata->add(def);
+  }
+  return metadata;
+}

@@ -54,7 +54,7 @@ void RequestCallback::notify_write(Connection* connection, int stream) {
 bool RequestCallback::skip_metadata() const {
   // Skip the metadata if this an execute request and we have an entry cached
   return request()->opcode() == CQL_OPCODE_EXECUTE && prepared_metadata_entry() &&
-         prepared_metadata_entry()->result()->result_metadata();
+         prepared_metadata_entry()->result_metadata();
 }
 
 int32_t RequestCallback::encode(BufferVec* bufs) {

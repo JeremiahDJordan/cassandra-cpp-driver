@@ -17,6 +17,7 @@
 #include "md5.hpp"
 #include "prepared.hpp"
 #include "query_request.hpp"
+#include "result_iterator.hpp"
 #include "session.hpp"
 #include "set.hpp"
 #include "uuids.hpp"
@@ -28,6 +29,7 @@ using datastax::internal::core::Config;
 using datastax::internal::core::ExecuteRequest;
 using datastax::internal::core::Future;
 using datastax::internal::core::Prepared;
+using datastax::internal::core::ProtocolVersion;
 using datastax::internal::core::QueryRequest;
 using datastax::internal::core::ResponseFuture;
 using datastax::internal::core::ResultResponse;
@@ -370,3 +372,166 @@ TEST_F(PreparedUnitTest, PreparedOnUpWithCaseSensitiveKeyspace) {
 
   close(&session);
 }
+
+/**
+ * A table with a column that was added after the statement was prepared. It uses protocol v5.
+ */
+class ChangedColumns {
+public:
+  struct Execution {
+    bool skip_metadata;
+    String result_metadata_id;
+  };
+
+  static void encode_columns(bool is_changed, String* body) {
+    encode_string("ks", body);
+    encode_string("test", body);
+    encode_column("a", body);
+    if (is_changed) encode_column("new", body);
+    encode_column("z", body);
+  }
+
+  class Prepare : public Action {
+  public:
+    void on_run(Request* request) const {
+      String body;
+      encode_int32(RESULT_PREPARED, &body);
+      encode_string("id", &body);
+      encode_string("old", &body); // Result metadata ID
+      encode_int32(0, &body);      // Flags
+      encode_int32(0, &body);      // Column count
+      encode_int32(0, &body);      // Primary key count
+      encode_int32(RESULT_FLAG_GLOBAL_TABLESPEC, &body);
+      encode_int32(2, &body);
+      encode_columns(false, &body);
+      request->write(OPCODE_RESULT, body);
+    }
+  };
+
+  class Execute : public Action {
+  public:
+    Execute(bool has_more_pages, Vector<Execution>* executions)
+        : has_more_pages_(has_more_pages)
+        , executions_(executions) {}
+
+    void on_run(Request* request) const {
+      String id;
+      QueryParameters params;
+      if (!request->decode_execute(&id, &params)) {
+        request->error(ERROR_PROTOCOL_ERROR, "Invalid execute message");
+        return;
+      }
+
+      Execution execution;
+      execution.skip_metadata = (params.flags & CASS_QUERY_FLAG_SKIP_METADATA) != 0;
+      execution.result_metadata_id = params.result_metadata_id;
+      executions_->push_back(execution);
+
+      const bool is_changed = params.result_metadata_id != "new";
+      const bool no_metadata = !is_changed && execution.skip_metadata;
+      int32_t flags = no_metadata ? RESULT_FLAG_NO_METADATA : RESULT_FLAG_GLOBAL_TABLESPEC;
+      if (is_changed) flags |= RESULT_FLAG_METADATA_CHANGED;
+      if (has_more_pages_) flags |= RESULT_FLAG_HAS_MORE_PAGES;
+
+      String body;
+      encode_int32(RESULT_ROWS, &body);
+      encode_int32(flags, &body);
+      encode_int32(3, &body); // Column count
+      if (has_more_pages_) {
+        encode_int32(4, &body);
+        body.append("page");
+      }
+      if (is_changed) encode_string("new", &body);
+      if (!no_metadata) encode_columns(true, &body);
+      encode_int32(2, &body); // Row count
+      for (int i = 1; i <= 6; ++i) {
+        encode_int32(4, &body);
+        encode_int32(i, &body);
+      }
+      request->write(OPCODE_RESULT, body);
+    }
+
+  private:
+    const bool has_more_pages_;
+    Vector<Execution>* executions_;
+  };
+
+private:
+  static void encode_column(const String& name, String* body) {
+    encode_string(name, body);
+    body->push_back(0);
+    body->push_back(TYPE_INT);
+  }
+};
+
+/**
+ * Verify that new result metadata is decoded, and that its ID is used for the next executions.
+ */
+class PreparedNewMetadataUnitTest : public PreparedUnitTest {
+public:
+  static void execute(bool has_more_pages);
+};
+
+void PreparedNewMetadataUnitTest::execute(bool has_more_pages) {
+  Vector<ChangedColumns::Execution> executions;
+
+  mockssandra::SimpleRequestHandlerBuilder builder;
+  builder.on(OPCODE_PREPARE).execute(new ChangedColumns::Prepare());
+  builder.on(OPCODE_EXECUTE).execute(new ChangedColumns::Execute(has_more_pages, &executions));
+
+  mockssandra::SimpleCluster cluster(builder.build());
+  ASSERT_EQ(cluster.start_all(), 0);
+
+  Config config;
+  config.contact_points().push_back(Address("127.0.0.1", 9042));
+  config.set_use_beta_protocol_version(true);
+  config.set_protocol_version(ProtocolVersion::newest_beta());
+
+  Session session;
+  connect(config, &session);
+
+  Vector<ResponseFuture::Ptr> futures;
+  Prepared::ConstPtr prepared = prepare(&session, PREPARED_QUERY);
+  for (int i = 0; prepared && i < 3; ++i) {
+    futures.push_back(ResponseFuture::Ptr(
+        session.execute(ExecuteRequest::ConstPtr(new ExecuteRequest(prepared.get())))));
+    EXPECT_TRUE(futures.back()->wait_for(WAIT_FOR_TIME));
+  }
+
+  close(&session);
+  // Waits for the connections to close, so that no more executions are added. The destructor of the
+  // cluster joins the thread.
+  cluster.stop_all();
+
+  ASSERT_EQ(3u, futures.size());
+  for (size_t i = 0; i < futures.size(); ++i) {
+    ASSERT_FALSE(futures[i]->error()) << futures[i]->error()->message;
+
+    ResultResponse::Ptr result(futures[i]->response());
+    ASSERT_EQ(3, result->column_count());
+    EXPECT_EQ(has_more_pages, result->has_more_pages());
+    if (has_more_pages) {
+      EXPECT_EQ("page", result->paging_state().to_string());
+    }
+    datastax::internal::core::ResultIterator iterator(result.get());
+    for (int row = 0; row < 2; ++row) {
+      ASSERT_TRUE(iterator.next());
+      EXPECT_EQ(row * 3 + 1, iterator.row()->get_by_name("a")->as_int32());
+      EXPECT_EQ(row * 3 + 2, iterator.row()->get_by_name("new")->as_int32());
+      EXPECT_EQ(row * 3 + 3, iterator.row()->get_by_name("z")->as_int32());
+    }
+    futures[i].reset(); // The next results can't depend on this response
+  }
+
+  ASSERT_EQ(3u, executions.size());
+  EXPECT_EQ("old", executions[0].result_metadata_id);
+  EXPECT_EQ("new", executions[1].result_metadata_id);
+  EXPECT_EQ("new", executions[2].result_metadata_id);
+  for (size_t i = 0; i < executions.size(); ++i) {
+    EXPECT_TRUE(executions[i].skip_metadata);
+  }
+}
+
+TEST_F(PreparedNewMetadataUnitTest, OnePage) { execute(false); }
+
+TEST_F(PreparedNewMetadataUnitTest, SeveralPages) { execute(true); }

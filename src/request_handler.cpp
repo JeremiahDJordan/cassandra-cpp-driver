@@ -540,7 +540,7 @@ void RequestExecution::on_result_response(Connection* connection, ResponseMessag
                      "Expected metadata but no metadata in response (see CASSANDRA-8054)");
             return;
           }
-          if (!result->set_metadata(prepared_metadata_entry()->result()->result_metadata())) {
+          if (!result->set_metadata(prepared_metadata_entry()->result_metadata())) {
             set_error(CASS_ERROR_LIB_UNEXPECTED_RESPONSE,
                       "Unable to decode the rows with the columns of the prepared statement. "
                       "If the table has changed, prepare the statement again.");

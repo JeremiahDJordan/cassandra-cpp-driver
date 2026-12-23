@@ -262,16 +262,6 @@ bool ResultResponse::decode_metadata(Decoder& decoder, ResultMetadata::Ptr* meta
   CHECK_RESULT(decoder.decode_int32(column_count) && column_count >= 0);
   response_column_count_ = column_count;
 
-  if (flags & CASS_RESULT_FLAG_METADATA_CHANGED) {
-    if (decoder.protocol_version().supports_result_metadata_id()) {
-      CHECK_RESULT(decoder.decode_string(&new_metadata_id_))
-    } else {
-      LOG_ERROR("Metadata changed flag set with invalid protocol version %s",
-                decoder.protocol_version().to_string().c_str());
-      return false;
-    }
-  }
-
   if (has_pk_indices) {
     int32_t pk_count = 0;
     CHECK_RESULT(decoder.decode_int32(pk_count));
@@ -293,6 +283,16 @@ bool ResultResponse::decode_metadata(Decoder& decoder, ResultMetadata::Ptr* meta
     CHECK_RESULT(decoder.decode_bytes(&paging_state_));
   } else {
     has_more_pages_ = false;
+  }
+
+  if (flags & CASS_RESULT_FLAG_METADATA_CHANGED) {
+    if (decoder.protocol_version().supports_result_metadata_id()) {
+      CHECK_RESULT(decoder.decode_string(&new_metadata_id_))
+    } else {
+      LOG_ERROR("Metadata changed flag set with invalid protocol version %s",
+                decoder.protocol_version().to_string().c_str());
+      return false;
+    }
   }
 
   if (!(flags & CASS_RESULT_FLAG_NO_METADATA)) {
