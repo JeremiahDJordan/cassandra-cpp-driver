@@ -44,6 +44,12 @@ public:
     return CassValue::to(&value);
   }
 
+  const CassValue* to_value(const Bytes& bytes) {
+    value = Value(DataType::ConstPtr(new CustomType(DSE_LINE_STRING_TYPE)),
+                  Decoder(reinterpret_cast<const char*>(bytes.data()), bytes.size(), 0));
+    return CassValue::to(&value);
+  }
+
   DseLineString* line_string;
   Value value;
   LineStringIterator iterator;
@@ -101,6 +107,35 @@ TEST_F(LineStringUnitTest, BinaryBigEndian) {
   ASSERT_EQ(CASS_OK, iterator.next_point(&x, &y));
   ASSERT_EQ(2.0, x);
   ASSERT_EQ(1.0, y);
+}
+
+TEST_F(LineStringUnitTest, BinaryNumPoints) {
+  for (int i = 0; i < 3; ++i) {
+    ASSERT_EQ(CASS_OK, dse_line_string_add_point(line_string, i, i));
+  }
+  ASSERT_EQ(CASS_OK, dse_line_string_finish(line_string));
+
+  // 2^31 + 1 points
+  Bytes bytes(line_string->bytes());
+  encode(static_cast<cass_uint32_t>(0x80000001), WKB_HEADER_SIZE, bytes);
+  ASSERT_EQ(CASS_ERROR_LIB_NOT_ENOUGH_DATA, iterator.reset_binary(to_value(bytes)));
+
+  // Neither big nor little endian
+  bytes = line_string->bytes();
+  bytes[0] = 2;
+  ASSERT_EQ(CASS_ERROR_LIB_INVALID_DATA, iterator.reset_binary(to_value(bytes)));
+}
+
+TEST_F(LineStringUnitTest, BinaryAdditionalBytes) {
+  ASSERT_EQ(CASS_OK, dse_line_string_finish(line_string));
+
+  Bytes bytes(line_string->bytes());
+  bytes.push_back(0);
+  ASSERT_EQ(CASS_OK, iterator.reset_binary(to_value(bytes)));
+  ASSERT_EQ(0u, iterator.num_points());
+
+  cass_double_t x, y;
+  ASSERT_EQ(CASS_ERROR_LIB_INVALID_STATE, iterator.next_point(&x, &y));
 }
 
 TEST_F(LineStringUnitTest, TextMissingY) {
