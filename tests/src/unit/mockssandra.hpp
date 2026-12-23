@@ -353,6 +353,7 @@ struct PrepareParameters {
 };
 
 struct QueryParameters {
+  String result_metadata_id; // Only for execute requests with protocol v5
   uint16_t consistency;
   int32_t flags;
   Values values;

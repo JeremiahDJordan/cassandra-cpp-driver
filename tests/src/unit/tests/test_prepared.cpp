@@ -27,6 +27,7 @@ using datastax::internal::core::Config;
 using datastax::internal::core::ExecuteRequest;
 using datastax::internal::core::Future;
 using datastax::internal::core::Prepared;
+using datastax::internal::core::ProtocolVersion;
 using datastax::internal::core::ResponseFuture;
 using datastax::internal::core::ResultResponse;
 using datastax::internal::core::Session;
@@ -163,6 +164,77 @@ public:
     const String keyspace_;
   };
 
+  /**
+   * Action that handles PREPARE requests for protocol v5. The result has a single column.
+   */
+  class PrepareWithResultMetadata : public Action {
+  public:
+    void on_run(Request* request) const {
+      String body;
+      encode_int32(RESULT_PREPARED, &body);
+      encode_string("id", &body);
+      encode_string("old", &body); // Result metadata ID
+      // Metadata
+      encode_int32(0, &body); // Flags
+      encode_int32(0, &body); // Column count
+      encode_int32(0, &body); // Primary key count
+      // Result metadata
+      encode_int32(RESULT_FLAG_GLOBAL_TABLESPEC, &body); // Flags
+      encode_columns(1, &body);
+      request->write(OPCODE_RESULT, body);
+    }
+
+    static void encode_columns(int32_t count, String* body) {
+      encode_int32(count, body);
+      encode_string("keyspace", body);
+      encode_string("table", body);
+      for (int32_t i = 0; i < count; ++i) {
+        Column(String(1, 'a' + i), Type::text()).encode(CASS_PROTOCOL_VERSION_V5, body);
+      }
+    }
+  };
+
+  /**
+   * Action that handles EXECUTE requests for protocol v5 after a second column has been added.
+   */
+  class ExecuteWithChangedMetadata : public Action {
+  public:
+    void on_run(Request* request) const {
+      String id;
+      QueryParameters params;
+      if (!request->decode_execute(&id, &params)) {
+        request->error(ERROR_PROTOCOL_ERROR, "Invalid execute message");
+      } else if ((params.flags & QUERY_FLAG_SKIP_METADATA) == 0) {
+        request->error(ERROR_INVALID_QUERY, "Expected the metadata to be skipped");
+      } else {
+        String body;
+        encode_int32(RESULT_ROWS, &body);
+        if (params.result_metadata_id == "new") {
+          encode_int32(RESULT_FLAG_NO_METADATA, &body); // Flags
+          encode_int32(2, &body);                       // Column count
+        } else {
+          encode_int32(RESULT_FLAG_GLOBAL_TABLESPEC | RESULT_FLAG_HAS_MORE_PAGES |
+                           RESULT_FLAG_METADATA_CHANGED,
+                       &body);
+          // The paging state and the new metadata ID follow the column count
+          String columns;
+          PrepareWithResultMetadata::encode_columns(2, &columns);
+          body.append(columns, 0, sizeof(int32_t));
+          encode_int32(5, &body);
+          body.append("state");
+          encode_string("new", &body);
+          body.append(columns, sizeof(int32_t), String::npos);
+        }
+        encode_int32(1, &body); // Row count
+        encode_int32(1, &body); // Values
+        body.append("1");
+        encode_int32(1, &body);
+        body.append("2");
+        request->write(OPCODE_RESULT, body);
+      }
+    }
+  };
+
   static void connect(const Config& config, Session* session, const String& keyspace = "",
                       uint64_t wait_for_time_us = WAIT_FOR_TIME) {
     Future::Ptr connect_future(session->connect(config, keyspace));
@@ -285,6 +357,46 @@ TEST_F(PreparedUnitTest, PreparedOnUpWithCaseSensitiveKeyspace) {
     EXPECT_TRUE(future->wait_for(WAIT_FOR_TIME)) << "Timed out waiting to execute prepared query ";
     EXPECT_FALSE(future->error()) << cass_error_desc(future->error()->code) << ": "
                                   << future->error()->message;
+  }
+
+  close(&session);
+}
+
+/**
+ * Verify that changed result metadata is decoded and used for the following executions.
+ */
+TEST_F(PreparedUnitTest, ChangedResultMetadata) {
+  mockssandra::SimpleRequestHandlerBuilder builder;
+  builder.on(OPCODE_PREPARE).execute(new PrepareWithResultMetadata());
+  builder.on(OPCODE_EXECUTE).execute(new ExecuteWithChangedMetadata());
+  builder.on(OPCODE_QUERY).system_local_dse().system_peers_dse().empty_rows_result(1);
+
+  mockssandra::SimpleCluster cluster(builder.build());
+  ASSERT_EQ(cluster.start_all(), 0);
+
+  Config config;
+  config.set_protocol_version(ProtocolVersion(CASS_PROTOCOL_VERSION_V5));
+  config.contact_points().push_back(Address("127.0.0.1", 9042));
+
+  Session session;
+  connect(config, &session);
+
+  Prepared::ConstPtr prepared = prepare(&session, PREPARED_QUERY);
+  ASSERT_TRUE(prepared);
+
+  for (int i = 0; i < 2; ++i) {
+    ResponseFuture::Ptr future(
+        session.execute(ExecuteRequest::ConstPtr(new ExecuteRequest(prepared.get()))));
+    ASSERT_TRUE(future->wait_for(WAIT_FOR_TIME)) << "Timed out waiting to execute prepared query";
+    ASSERT_FALSE(future->error()) << cass_error_desc(future->error()->code) << ": "
+                                  << future->error()->message;
+
+    ResultResponse::Ptr result(future->response());
+    EXPECT_EQ(result->metadata_changed(), i == 0);
+    EXPECT_EQ(result->paging_state().to_string(), i == 0 ? "state" : "");
+    ASSERT_EQ(result->column_count(), 2);
+    EXPECT_EQ(result->first_row().get_by_name("a")->to_string(), "1");
+    EXPECT_EQ(result->first_row().get_by_name("b")->to_string(), "2");
   }
 
   close(&session);

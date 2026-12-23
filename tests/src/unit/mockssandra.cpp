@@ -1499,8 +1499,11 @@ bool Request::decode_query(String* query, QueryParameters* params) {
 }
 
 bool Request::decode_execute(String* id, QueryParameters* params) {
-  return decode_query_params(version_, decode_string(start(), end(), id), end(), true, params) ==
-         end();
+  const char* pos = decode_string(start(), end(), id);
+  if (version_ >= 5) {
+    pos = decode_string(pos, end(), &params->result_metadata_id);
+  }
+  return decode_query_params(version_, pos, end(), true, params) == end();
 }
 
 bool Request::decode_prepare(String* query, PrepareParameters* params) {

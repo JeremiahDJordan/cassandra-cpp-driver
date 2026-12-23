@@ -197,7 +197,7 @@ public:
 
   void notify_result_metadata_changed(const String& prepared_id, const String& query,
                                       const String& keyspace, const String& result_metadata_id,
-                                      const ResultResponse::ConstPtr& result_response, Protected);
+                                      const ResultMetadata::Ptr& result_metadata, Protected);
 
   void notify_keyspace_changed(const String& keyspace, const Host::Ptr& current_host,
                                const Response::Ptr& response);

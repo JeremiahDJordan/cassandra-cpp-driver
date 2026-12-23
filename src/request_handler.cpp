@@ -246,10 +246,10 @@ void RequestHandler::add_attempted_address(const Address& address, Protected) {
 void RequestHandler::notify_result_metadata_changed(const String& prepared_id, const String& query,
                                                     const String& keyspace,
                                                     const String& result_metadata_id,
-                                                    const ResultResponse::ConstPtr& result_response,
+                                                    const ResultMetadata::Ptr& result_metadata,
                                                     Protected) {
   PreparedMetadata::Entry::Ptr entry(
-      new PreparedMetadata::Entry(query, keyspace, result_metadata_id, result_response));
+      new PreparedMetadata::Entry(query, keyspace, result_metadata_id, result_metadata));
   listener_->on_prepared_metadata_changed(prepared_id, entry);
 }
 
@@ -498,15 +498,15 @@ void RequestExecution::notify_result_metadata_changed(const Request* request,
     const ExecuteRequest* execute = static_cast<const ExecuteRequest*>(request);
     request_handler_->notify_result_metadata_changed(
         execute->prepared()->id(), execute->prepared()->query(), keyspace,
-        result_response->new_metadata_id().to_string(), ResultResponse::ConstPtr(result_response),
+        result_response->new_metadata_id().to_string(), result_response->metadata()->copy(),
         RequestHandler::Protected());
   } else if (request->opcode() == CQL_OPCODE_PREPARE &&
              result_response->kind() == CASS_RESULT_KIND_PREPARED) {
     const PrepareRequest* prepare = static_cast<const PrepareRequest*>(request);
     request_handler_->notify_result_metadata_changed(
         result_response->prepared_id().to_string(), prepare->query(), keyspace,
-        result_response->result_metadata_id().to_string(),
-        ResultResponse::ConstPtr(result_response), RequestHandler::Protected());
+        result_response->result_metadata_id().to_string(), result_response->result_metadata(),
+        RequestHandler::Protected());
   } else {
     assert(false && "Invalid response type for a result metadata change");
   }
@@ -540,7 +540,7 @@ void RequestExecution::on_result_response(Connection* connection, ResponseMessag
                      "Expected metadata but no metadata in response (see CASSANDRA-8054)");
             return;
           }
-          result->set_metadata(prepared_metadata_entry()->result()->result_metadata());
+          result->set_metadata(prepared_metadata_entry()->result_metadata());
         } else if (result->metadata_changed()) {
           notify_result_metadata_changed(request(), result);
         }
