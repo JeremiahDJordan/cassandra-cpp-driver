@@ -214,3 +214,44 @@ TEST(ValueUnitTest, NullElementInCollectionSet) {
   EXPECT_EQ(cass_true, cass_value_is_null(element));
   cass_iterator_free(it);
 }
+
+TEST(ValueUnitTest, UserTypeWithMissingFields) {
+  DataType::ConstPtr int_type(new DataType(CASS_VALUE_TYPE_INT));
+  UserType::FieldVec fields;
+  fields.push_back(UserType::Field("a", int_type));
+  fields.push_back(UserType::Field("b", int_type));
+  fields.push_back(UserType::Field("new", int_type));
+  DataType::ConstPtr type(new UserType("keyspace", "type", fields, true));
+
+  // The fields "a" and "b", and a part of the length of the field "new"
+  const char data[] = "\0\0\0\4\0\0\0\1\0\0\0\4\0\0\0\2\0\0";
+
+  {
+    Value value(type, Decoder(data, 16, CASS_PROTOCOL_VERSION_V4));
+    CassIterator* iterator = cass_iterator_fields_from_user_type(CassValue::to(&value));
+    for (int i = 1; i <= 2; ++i) {
+      ASSERT_TRUE(cass_iterator_next(iterator));
+      cass_int32_t field;
+      EXPECT_EQ(CASS_OK,
+                cass_value_get_int32(cass_iterator_get_user_type_field_value(iterator), &field));
+      EXPECT_EQ(i, field);
+    }
+    ASSERT_TRUE(cass_iterator_next(iterator));
+    const char* name;
+    size_t name_length;
+    ASSERT_EQ(CASS_OK, cass_iterator_get_user_type_field_name(iterator, &name, &name_length));
+    EXPECT_EQ("new", String(name, name_length));
+    EXPECT_TRUE(cass_value_is_null(cass_iterator_get_user_type_field_value(iterator)));
+    EXPECT_FALSE(cass_iterator_next(iterator));
+    cass_iterator_free(iterator);
+  }
+
+  { // A field whose length is incomplete isn't null
+    Value value(type, Decoder(data, sizeof(data) - 1, CASS_PROTOCOL_VERSION_V4));
+    CassIterator* iterator = cass_iterator_fields_from_user_type(CassValue::to(&value));
+    EXPECT_TRUE(cass_iterator_next(iterator));
+    EXPECT_TRUE(cass_iterator_next(iterator));
+    EXPECT_FALSE(cass_iterator_next(iterator));
+    cass_iterator_free(iterator);
+  }
+}

@@ -90,6 +90,7 @@ public:
   }
 
   inline ProtocolVersion protocol_version() const { return protocol_version_; }
+  inline size_t remaining() const { return remaining_; }
 
   inline void set_type(const char* type) { type_ = type; }
 
@@ -568,8 +569,6 @@ public:
 protected:
   // Testing only
   inline const char* buffer() const { return input_; }
-
-  inline size_t remaining() const { return remaining_; }
 
 private:
   ProtocolVersion protocol_version_;
