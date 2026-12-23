@@ -3,7 +3,9 @@
 #------------------------------
 
 set(MINIZIP_INCLUDE_DIR "${CASS_SRC_DIR}/third_party/minizip")
-set(MINIZIP_SOURCE_FILES ${MINIZIP_INCLUDE_DIR}/zip.c) # Zip functionality is not built into the driver
+if(HAVE_ZLIB)
+  set(MINIZIP_SOURCE_FILES ${MINIZIP_INCLUDE_DIR}/zip.c) # Zip functionality is not built into the driver
+endif()
 
 set(HTTP_PARSER_INCLUDE_DIR "${CASS_ROOT_DIR}/src/third_party/http-parser")
 

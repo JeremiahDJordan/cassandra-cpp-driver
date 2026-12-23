@@ -136,6 +136,7 @@ if(CASS_USE_ZLIB)
     # Assign zlib properties
     set(CASS_INCLUDES ${CASS_INCLUDES} ${ZLIB_INCLUDE_DIRS})
     set(CASS_LIBS ${CASS_LIBS} ${ZLIB_LIBRARIES})
+    set(HAVE_ZLIB On)
   endif()
 endif()
 
