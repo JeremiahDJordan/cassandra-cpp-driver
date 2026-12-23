@@ -747,7 +747,7 @@ const CopyOnWriteHostVec& TokenMapImpl<Partitioner>::get_replicas(const String& 
     Token token = Partitioner::hash(routing_key);
     const TokenReplicasVec& replicas = ks_it->second;
     typename TokenReplicasVec::const_iterator replicas_it =
-        std::upper_bound(replicas.begin(), replicas.end(), TokenReplicas(token, no_replicas_dummy_),
+        std::lower_bound(replicas.begin(), replicas.end(), TokenReplicas(token, no_replicas_dummy_),
                          TokenReplicasCompare());
     if (replicas_it != replicas.end()) {
       return replicas_it->second;

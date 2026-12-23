@@ -55,7 +55,7 @@ struct TestTokenMap {
   }
 
   const Host::Ptr& get_replica(const String& key) {
-    typename TokenHostMap::const_iterator i = tokens.upper_bound(Partitioner::hash(key));
+    typename TokenHostMap::const_iterator i = tokens.lower_bound(Partitioner::hash(key));
     if (i != tokens.end()) {
       return i->second;
     } else {
@@ -358,6 +358,21 @@ TEST(TokenMapUnitTest, UpdateHost) {
   }
 
   test_update_host.verify("ks", 4);
+}
+
+TEST(TokenMapUnitTest, KeyWithTokenOfHost) {
+  Murmur3Partitioner::Token token = Murmur3Partitioner::hash("abc");
+
+  TokenMap::Ptr token_map(TokenMap::from_partitioner(Murmur3Partitioner::name()));
+  add_keyspace_simple("ks", 1, token_map.get());
+  token_map->add_host(create_host("1.0.0.1", single_token(token)));
+  token_map->add_host(create_host("1.0.0.2", single_token(token + 1)));
+  token_map->build();
+
+  // The range of a token includes the token
+  const CopyOnWriteHostVec& replicas = token_map->get_replicas("ks", "abc");
+  ASSERT_TRUE(replicas && replicas->size() == 1);
+  EXPECT_EQ((*replicas)[0]->address(), Address("1.0.0.1", 9042));
 }
 
 /**
