@@ -51,12 +51,12 @@ size_t cass_result_column_count(const CassResult* result) {
 
 CassError cass_result_column_name(const CassResult* result, size_t index, const char** name,
                                   size_t* name_length) {
+  if (result->kind() != CASS_RESULT_KIND_ROWS) {
+    return CASS_ERROR_LIB_BAD_PARAMS;
+  }
   const SharedRefPtr<ResultMetadata>& metadata(result->metadata());
   if (index >= metadata->column_count()) {
     return CASS_ERROR_LIB_INDEX_OUT_OF_BOUNDS;
-  }
-  if (result->kind() != CASS_RESULT_KIND_ROWS) {
-    return CASS_ERROR_LIB_BAD_PARAMS;
   }
   const ColumnDefinition def = metadata->get_column_definition(index);
   *name = def.name.data();
@@ -275,9 +275,15 @@ bool ResultResponse::decode_metadata(Decoder& decoder, ResultMetadata::Ptr* meta
   if (has_pk_indices) {
     int32_t pk_count = 0;
     CHECK_RESULT(decoder.decode_int32(pk_count));
+    CHECK_RESULT(decoder.check_count(pk_count, sizeof(uint16_t), "primary key indices"));
     for (int i = 0; i < pk_count; ++i) {
       uint16_t pk_index = 0;
       CHECK_RESULT(decoder.decode_uint16(pk_index));
+      if (pk_index >= column_count) {
+        LOG_ERROR("Invalid index %u of a primary key column in a statement with %d parameters",
+                  static_cast<unsigned int>(pk_index), column_count);
+        return false;
+      }
       pk_indices_.push_back(pk_index);
     }
   }
@@ -354,12 +360,16 @@ bool ResultResponse::decode_set_keyspace(Decoder& decoder) {
 }
 
 bool ResultResponse::decode_prepared(Decoder& decoder) {
-  CHECK_RESULT(decoder.decode_string(&prepared_id_));
+  CHECK_RESULT(decoder.decode_string(&prepared_id_) && prepared_id_.size() > 0);
   if (decoder.protocol_version().supports_result_metadata_id()) {
     CHECK_RESULT(decoder.decode_string(&result_metadata_id_));
   }
   CHECK_RESULT(
       decode_metadata(decoder, &metadata_, decoder.protocol_version() >= CASS_PROTOCOL_VERSION_V4));
+  if (!metadata_) {
+    LOG_ERROR("No metadata for the parameters of a prepared statement");
+    return false;
+  }
   CHECK_RESULT(decode_metadata(decoder, &result_metadata_));
   return true;
 }
