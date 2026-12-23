@@ -209,7 +209,8 @@ public:
   const Address& resolved_address() const { return socket_->address(); }
   const Host::Ptr& host() const { return host_; }
   ProtocolVersion protocol_version() const { return protocol_version_; }
-  const String& keyspace() { return keyspace_; }
+  const String& keyspace() const { return keyspace_; }
+  const String& unquoted_keyspace() const { return unquoted_keyspace_; }
   uv_loop_t* loop() { return socket_->loop(); }
   const uv_tcp_t* handle() const { return socket_->handle(); }
 
@@ -241,7 +242,8 @@ private:
   ConnectionListener* listener_;
 
   ProtocolVersion protocol_version_;
-  String keyspace_;
+  String keyspace_; // Quoted if it's case-sensitive
+  String unquoted_keyspace_;
 
   unsigned int idle_timeout_secs_;
   unsigned int heartbeat_interval_secs_;

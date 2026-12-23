@@ -13,9 +13,11 @@
 
 #include "loop_test.hpp"
 
+#include "batch_request.hpp"
 #include "execute_request.hpp"
 #include "md5.hpp"
 #include "prepared.hpp"
+#include "query_request.hpp"
 #include "session.hpp"
 #include "set.hpp"
 #include "uuids.hpp"
@@ -23,11 +25,13 @@
 using namespace mockssandra;
 using datastax::internal::ScopedMutex;
 using datastax::internal::Set;
+using datastax::internal::core::BatchRequest;
 using datastax::internal::core::Config;
 using datastax::internal::core::ExecuteRequest;
 using datastax::internal::core::Future;
 using datastax::internal::core::Prepared;
 using datastax::internal::core::ProtocolVersion;
+using datastax::internal::core::QueryRequest;
 using datastax::internal::core::ResponseFuture;
 using datastax::internal::core::ResultResponse;
 using datastax::internal::core::Session;
@@ -54,6 +58,11 @@ public:
       return id;
     }
 
+    void clear() {
+      ScopedMutex l(&mutex_);
+      statements_.clear();
+    }
+
     bool contains_id(const Address& address, const String& id) const {
       ScopedMutex l(&mutex_);
       return statements_.count(to_key(address, id)) > 0;
@@ -63,17 +72,17 @@ public:
       return contains_id(address, generate_id(query));
     }
 
-  private:
-    String to_key(const Address& address, const String& id) const {
-      return address.to_string() + "_" + id;
-    }
-
-    String generate_id(const String& query) const {
+    static String generate_id(const String& query) {
       datastax::internal::Md5 m;
       m.update(reinterpret_cast<const uint8_t*>(query.data()), query.length());
       uint8_t hash[16];
       m.final(hash);
       return String(reinterpret_cast<const char*>(hash), 16);
+    }
+
+  private:
+    String to_key(const Address& address, const String& id) const {
+      return address.to_string() + "_" + id;
     }
 
   private:
@@ -83,33 +92,39 @@ public:
 
   /**
    * Action that handles PREPARE requests. It records prepared statements in an instance of
-   * `PrepareStatements`.
+   * `PrepareStatements`. The response to an INSERT without parameters doesn't have the keyspace.
    */
   class PrepareQuery : public Action {
   public:
-    PrepareQuery(PrepareStatements* statements, const String& keyspace = "")
+    PrepareQuery(PrepareStatements* statements, const String& keyspace = "",
+                 const String& table_keyspace = "")
         : statements_(statements)
-        , keyspace_(keyspace) {}
+        , keyspace_(keyspace)
+        , table_keyspace_(table_keyspace.empty() ? keyspace : table_keyspace) {}
 
     void on_run(Request* request) const {
       String query;
       PrepareParameters params;
       if (!request->decode_prepare(&query, &params)) {
         request->error(ERROR_PROTOCOL_ERROR, "Invalid prepare message");
-      } else if (request->client()->keyspace() != keyspace_) {
+      } else if ((params.keyspace.empty() ? request->client()->keyspace() : params.keyspace) !=
+                 keyspace_) {
         request->error(ERROR_INVALID_QUERY, "Invalid keyspace");
       } else {
         String id = statements_->put_query(request->address(), query);
         String body;
         encode_int32(RESULT_PREPARED, &body);
         encode_string(id, &body); // Prepared ID
+        if (request->version() >= 5) {
+          encode_string("result_metadata_id", &body);
+        }
         // Metadata
-        bool global_table_spec = !keyspace_.empty();
+        bool global_table_spec = !table_keyspace_.empty() && query.find("INSERT") != 0;
         encode_int32(global_table_spec ? RESULT_FLAG_GLOBAL_TABLESPEC : 0, &body); // Flags
         encode_int32(0, &body);                                                    // Column count
         encode_int32(0, &body); // Primary key count
         if (global_table_spec) {
-          encode_string(keyspace_, &body);
+          encode_string(table_keyspace_, &body);
           encode_string("", &body); // Empty table doesn't matter for these tests
         }
         // Result metadata
@@ -123,6 +138,108 @@ public:
   private:
     PrepareStatements* statements_;
     const String keyspace_;
+    const String table_keyspace_;
+  };
+
+  /**
+   * Action that handles PREPARE requests of protocol v5. The ID also depends on the keyspace, which
+   * is the one of the request or of the connection. The response to an INSERT without parameters
+   * doesn't have the keyspace.
+   */
+  class PrepareQueryInKeyspace : public Action {
+  public:
+    PrepareQueryInKeyspace(PrepareStatements* statements)
+        : statements_(statements) {}
+
+    void on_run(Request* request) const {
+      String query;
+      PrepareParameters params;
+      if (!request->decode_prepare(&query, &params)) {
+        request->error(ERROR_PROTOCOL_ERROR, "Invalid prepare message");
+        return;
+      }
+      const String keyspace(params.keyspace.empty() ? request->client()->keyspace()
+                                                    : params.keyspace);
+      String body;
+      encode_int32(RESULT_PREPARED, &body);
+      encode_string(statements_->put_query(request->address(), keyspace + "." + query), &body);
+      encode_string("metadata", &body); // Result metadata ID
+      const bool has_keyspace = query.find("INSERT") != 0;
+      encode_int32(has_keyspace ? static_cast<int32_t>(RESULT_FLAG_GLOBAL_TABLESPEC) : 0, &body);
+      encode_int32(0, &body); // Column count
+      encode_int32(0, &body); // Primary key count
+      if (has_keyspace) {
+        encode_string(keyspace, &body);
+        encode_string("table", &body);
+      }
+      encode_int32(0, &body); // Flags of the result metadata
+      encode_int32(0, &body); // Column count
+      request->write(OPCODE_RESULT, body);
+    }
+
+  private:
+    PrepareStatements* statements_;
+  };
+
+  /**
+   * Action that handles PREPARE requests of protocol v5 for a query with a qualified table. It
+   * refuses requests that have a keyspace.
+   */
+  class PrepareQualifiedQuery : public Action {
+  public:
+    PrepareQualifiedQuery(PrepareStatements* statements)
+        : statements_(statements) {}
+
+    void on_run(Request* request) const {
+      String query;
+      PrepareParameters params;
+      if (!request->decode_prepare(&query, &params)) {
+        request->error(ERROR_PROTOCOL_ERROR, "Invalid prepare message");
+      } else if (!params.keyspace.empty()) {
+        request->error(ERROR_INVALID_QUERY, "Keyspace doesn't exist");
+      } else {
+        String body;
+        encode_int32(RESULT_PREPARED, &body);
+        encode_string(statements_->put_query(request->address(), query), &body);
+        encode_string("metadata", &body); // Result metadata ID
+        encode_int32(0, &body);           // Flags
+        encode_int32(0, &body);           // Column count
+        encode_int32(0, &body);           // Primary key count
+        encode_int32(0, &body);           // Flags of the result metadata
+        encode_int32(0, &body);           // Column count
+        request->write(OPCODE_RESULT, body);
+      }
+    }
+
+  private:
+    PrepareStatements* statements_;
+  };
+
+  /**
+   * Action that handles BATCH requests that have a single statement.
+   */
+  class ExecuteBatch : public Action {
+  public:
+    ExecuteBatch(PrepareStatements* statements, const String& query)
+        : statements_(statements)
+        , query_(query) {}
+
+    void on_run(Request* request) const {
+      String body;
+      if (statements_->contains_query(request->address(), query_)) {
+        encode_int32(RESULT_VOID, &body);
+        request->write(OPCODE_RESULT, body);
+      } else {
+        encode_int32(ERROR_UNPREPARED, &body);
+        encode_string("Prepared ID not found", &body);
+        encode_string(PrepareStatements::generate_id(query_), &body);
+        request->write(OPCODE_ERROR, body);
+      }
+    }
+
+  private:
+    PrepareStatements* statements_;
+    const String query_;
   };
 
   /**
@@ -204,7 +321,8 @@ public:
       QueryParameters params;
       if (!request->decode_execute(&id, &params)) {
         request->error(ERROR_PROTOCOL_ERROR, "Invalid execute message");
-      } else if ((params.flags & QUERY_FLAG_SKIP_METADATA) == 0) {
+      } else if (!params.result_metadata_id.empty() &&
+                 (params.flags & QUERY_FLAG_SKIP_METADATA) == 0) {
         request->error(ERROR_INVALID_QUERY, "Expected the metadata to be skipped");
       } else {
         String body;
@@ -267,6 +385,66 @@ public:
 
     return Prepared::ConstPtr(
         new Prepared(result, future->prepare_request, *future->schema_metadata));
+  }
+
+  static Future::Ptr execute_batch(Session* session, const Prepared::ConstPtr& prepared) {
+    BatchRequest::Ptr batch(new BatchRequest(CASS_BATCH_TYPE_LOGGED));
+    batch->add_statement(new ExecuteRequest(prepared.get()));
+    return session->execute(BatchRequest::ConstPtr(batch));
+  }
+
+  static void use_keyspace(Session* session, const String& keyspace) {
+    Future::Ptr future(
+        session->execute(QueryRequest::ConstPtr(new QueryRequest("USE " + keyspace))));
+    ASSERT_TRUE(future->wait_for(WAIT_FOR_TIME));
+    ASSERT_FALSE(future->error()) << future->error()->message;
+  }
+
+  static void reprepare(const String& session_keyspace, const String& table_keyspace) {
+    const Address address("127.0.0.2", 9042);
+    PrepareStatements statements;
+
+    mockssandra::SimpleRequestHandlerBuilder builder;
+    builder.on(OPCODE_PREPARE)
+        .execute(new PrepareQuery(&statements, session_keyspace, table_keyspace));
+    builder.on(OPCODE_EXECUTE).execute(new ExecuteQuery(&statements, session_keyspace));
+    builder.on(OPCODE_QUERY)
+        .system_local_dse()
+        .system_peers_dse()
+        .use_keyspace(session_keyspace)
+        .empty_rows_result(1);
+
+    mockssandra::SimpleCluster cluster(builder.build(), 2); // Requires at least 2 nodes
+    ASSERT_EQ(cluster.start(1), 0);
+
+    Config config;
+    config.set_protocol_version(ProtocolVersion(CASS_PROTOCOL_VERSION_V5));
+    config.contact_points().push_back(Address("127.0.0.1", 9042));
+
+    Session session;
+    connect(config, &session, session_keyspace.empty() ? "" : "\"" + session_keyspace + "\"");
+
+    Prepared::ConstPtr prepared = prepare(&session, PREPARED_QUERY);
+    ASSERT_TRUE(prepared);
+
+    ASSERT_EQ(cluster.start(2), 0);
+    cluster.event(StatusChangeEvent::up(address));
+
+    for (int i = 0; i < 1000 && !statements.contains_query(address, PREPARED_QUERY); ++i) {
+      test::Utils::msleep(10);
+    }
+    EXPECT_TRUE(statements.contains_query(address, PREPARED_QUERY));
+
+    statements.clear(); // Force re-prepare
+    ExecuteRequest::Ptr request(new ExecuteRequest(prepared.get()));
+    request->set_host(address);
+    Future::Ptr future = session.execute(ExecuteRequest::ConstPtr(request));
+    EXPECT_TRUE(future->wait_for(WAIT_FOR_TIME)) << "Timed out waiting to execute prepared query ";
+    EXPECT_FALSE(future->error()) << cass_error_desc(future->error()->code) << ": "
+                                  << future->error()->message;
+    EXPECT_TRUE(statements.contains_query(address, PREPARED_QUERY));
+
+    close(&session);
   }
 };
 
@@ -333,8 +511,10 @@ TEST_F(PreparedUnitTest, PreparedOnUpWithCaseSensitiveKeyspace) {
   Session session;
   connect(config, &session, "\"CaseSensitive\"");
 
+  const String insert_query("INSERT INTO test (k) VALUES (1)");
   Prepared::ConstPtr prepared = prepare(&session, PREPARED_QUERY);
   ASSERT_TRUE(prepared);
+  ASSERT_TRUE(prepare(&session, insert_query));
 
   EXPECT_TRUE(statements.contains_query(Address("127.0.0.1", 9042), PREPARED_QUERY));
 
@@ -343,7 +523,8 @@ TEST_F(PreparedUnitTest, PreparedOnUpWithCaseSensitiveKeyspace) {
 
   bool contains_query = false;
   for (int i = 0; i < 600 && !contains_query; ++i) {
-    if (statements.contains_query(Address("127.0.0.2", 9042), PREPARED_QUERY)) {
+    if (statements.contains_query(Address("127.0.0.2", 9042), PREPARED_QUERY) &&
+        statements.contains_query(Address("127.0.0.2", 9042), insert_query)) {
       contains_query = true;
     }
     test::Utils::msleep(100);
@@ -358,6 +539,223 @@ TEST_F(PreparedUnitTest, PreparedOnUpWithCaseSensitiveKeyspace) {
     EXPECT_FALSE(future->error()) << cass_error_desc(future->error()->code) << ": "
                                   << future->error()->message;
   }
+
+  close(&session);
+}
+
+/**
+ * Verify that statements are re-prepared in their original keyspace with protocol v5, both on
+ * "UP" and after an "UNPREPARED" error.
+ */
+TEST_F(PreparedUnitTest, ReprepareInSessionKeyspace) { reprepare("CaseSensitive", "other"); }
+
+TEST_F(PreparedUnitTest, ReprepareWithoutSessionKeyspace) { reprepare("", "CaseSensitive"); }
+
+/**
+ * Verify that statements are prepared in their keyspace with protocol v5, both on "UP" and after an
+ * UNPREPARED error.
+ */
+TEST_F(PreparedUnitTest, PrepareInKeyspacesWithProtocolV5) {
+  const Address address("127.0.0.2", 9042);
+  PrepareStatements statements;
+
+  mockssandra::SimpleRequestHandlerBuilder builder;
+  builder.on(OPCODE_PREPARE).execute(new PrepareQueryInKeyspace(&statements));
+  builder.on(OPCODE_EXECUTE).execute(new ExecuteQuery(&statements, "CaseSensitive"));
+  builder.on(OPCODE_QUERY)
+      .system_local_dse()
+      .system_peers_dse()
+      .use_keyspace("CaseSensitive")
+      .empty_rows_result(1);
+
+  mockssandra::SimpleCluster cluster(builder.build(), 2);
+  ASSERT_EQ(cluster.start(1), 0);
+
+  Config config;
+  config.contact_points().push_back(Address("127.0.0.1", 9042));
+  config.set_protocol_version(ProtocolVersion(CASS_PROTOCOL_VERSION_V5));
+
+  Session session;
+  connect(config, &session, "\"CaseSensitive\"");
+
+  // Two statements in the keyspace of the session and one in its own keyspace
+  Vector<Prepared::ConstPtr> prepared;
+  prepared.push_back(prepare(&session, PREPARED_QUERY));
+  prepared.push_back(prepare(&session, "INSERT INTO test (k) VALUES (1)"));
+  QueryRequest query(PREPARED_QUERY);
+  query.set_keyspace("other");
+  ResponseFuture::Ptr future(session.prepare(&query));
+  ASSERT_TRUE(future->wait_for(WAIT_FOR_TIME));
+  ASSERT_FALSE(future->error());
+  prepared.push_back(Prepared::ConstPtr(new Prepared(
+      ResultResponse::Ptr(future->response()), future->prepare_request, *future->schema_metadata)));
+
+  ASSERT_EQ(cluster.start(2), 0);
+  cluster.event(StatusChangeEvent::up(address));
+  const char* queries[] = { "CaseSensitive." PREPARED_QUERY,
+                            "CaseSensitive.INSERT INTO test (k) VALUES (1)",
+                            "other." PREPARED_QUERY };
+  for (int i = 0; i < 3; ++i) {
+    for (int j = 0; j < 1000 && !statements.contains_query(address, queries[i]); ++j) {
+      test::Utils::msleep(10);
+    }
+    EXPECT_TRUE(statements.contains_query(address, queries[i])) << queries[i];
+  }
+
+  statements.clear();
+  for (int i = 0; i < 3; ++i) {
+    ASSERT_TRUE(prepared[i]);
+    ExecuteRequest::Ptr request(new ExecuteRequest(prepared[i].get()));
+    request->set_host(address);
+    Future::Ptr execute_future(session.execute(ExecuteRequest::ConstPtr(request)));
+    ASSERT_TRUE(execute_future->wait_for(WAIT_FOR_TIME));
+    EXPECT_FALSE(execute_future->error()) << execute_future->error()->message;
+  }
+
+  close(&session);
+}
+
+/**
+ * Verify that the statement of a batch is prepared again in the keyspace that the session had when
+ * the statement was prepared.
+ */
+TEST_F(PreparedUnitTest, ReprepareBatchInPreviousSessionKeyspace) {
+  PrepareStatements statements;
+
+  Vector<String> keyspaces;
+  keyspaces.push_back("first");
+  keyspaces.push_back("second");
+
+  mockssandra::SimpleRequestHandlerBuilder builder;
+  builder.on(OPCODE_PREPARE).execute(new PrepareQueryInKeyspace(&statements));
+  builder.on(OPCODE_BATCH)
+      .execute(new ExecuteBatch(&statements, "first.INSERT INTO test (k) VALUES (1)"));
+  builder.on(OPCODE_QUERY)
+      .system_local_dse()
+      .system_peers_dse()
+      .use_keyspace(keyspaces)
+      .empty_rows_result(1);
+
+  mockssandra::SimpleCluster cluster(builder.build());
+  ASSERT_EQ(cluster.start_all(), 0);
+
+  Config config;
+  config.contact_points().push_back(Address("127.0.0.1", 9042));
+  config.set_protocol_version(ProtocolVersion(CASS_PROTOCOL_VERSION_V5));
+
+  Session session;
+  connect(config, &session, "first");
+
+  Prepared::ConstPtr prepared(prepare(&session, "INSERT INTO test (k) VALUES (1)"));
+  ASSERT_TRUE(prepared);
+
+  use_keyspace(&session, "second");
+  statements.clear();
+
+  Future::Ptr future(execute_batch(&session, prepared));
+  ASSERT_TRUE(future->wait_for(WAIT_FOR_TIME));
+  EXPECT_FALSE(future->error()) << future->error()->message;
+
+  close(&session);
+}
+
+/**
+ * Verify that a statement is prepared again in its original keyspace after the session was closed
+ * and connected again.
+ */
+TEST_F(PreparedUnitTest, ReprepareAfterReconnect) {
+  PrepareStatements statements;
+
+  Vector<String> keyspaces;
+  keyspaces.push_back("first");
+  keyspaces.push_back("second");
+
+  mockssandra::SimpleRequestHandlerBuilder builder;
+  builder.on(OPCODE_PREPARE).execute(new PrepareQueryInKeyspace(&statements));
+  builder.on(OPCODE_EXECUTE).execute(new ExecuteQuery(&statements, "second"));
+  builder.on(OPCODE_BATCH).execute(new ExecuteBatch(&statements, "first." PREPARED_QUERY));
+  builder.on(OPCODE_QUERY)
+      .system_local_dse()
+      .system_peers_dse()
+      .use_keyspace(keyspaces)
+      .empty_rows_result(1);
+
+  mockssandra::SimpleCluster cluster(builder.build());
+  ASSERT_EQ(cluster.start_all(), 0);
+
+  Config config;
+  config.contact_points().push_back(Address("127.0.0.1", 9042));
+  config.set_protocol_version(ProtocolVersion(CASS_PROTOCOL_VERSION_V5));
+
+  Session session;
+  connect(config, &session, "first");
+
+  Prepared::ConstPtr prepared(prepare(&session, PREPARED_QUERY));
+  ASSERT_TRUE(prepared);
+
+  for (int i = 0; i < 2; ++i) {
+    const bool is_batch = i == 1;
+    close(&session);
+    connect(config, &session, "first");
+    use_keyspace(&session, "second");
+    statements.clear();
+
+    Future::Ptr future(
+        is_batch ? execute_batch(&session, prepared)
+                 : session.execute(ExecuteRequest::ConstPtr(new ExecuteRequest(prepared.get()))));
+    ASSERT_TRUE(future->wait_for(WAIT_FOR_TIME));
+    EXPECT_FALSE(future->error()) << (is_batch ? "batch: " : "execute: ")
+                                  << future->error()->message;
+  }
+
+  close(&session);
+}
+
+/**
+ * Verify that a statement that was prepared without a keyspace doesn't get the keyspace of the
+ * session when it's prepared again.
+ */
+TEST_F(PreparedUnitTest, ReprepareQualifiedQueryWithoutKeyspace) {
+  const String query("INSERT INTO ks.test (k) VALUES (1)");
+  PrepareStatements statements;
+
+  mockssandra::SimpleRequestHandlerBuilder builder;
+  builder.on(OPCODE_PREPARE).execute(new PrepareQualifiedQuery(&statements));
+  builder.on(OPCODE_EXECUTE).execute(new ExecuteQuery(&statements, "second"));
+  builder.on(OPCODE_BATCH).execute(new ExecuteBatch(&statements, query));
+  builder.on(OPCODE_QUERY)
+      .system_local_dse()
+      .system_peers_dse()
+      .use_keyspace("second")
+      .empty_rows_result(1);
+
+  mockssandra::SimpleCluster cluster(builder.build());
+  ASSERT_EQ(cluster.start_all(), 0);
+
+  Config config;
+  config.contact_points().push_back(Address("127.0.0.1", 9042));
+  config.set_protocol_version(ProtocolVersion(CASS_PROTOCOL_VERSION_V5));
+
+  Session session;
+  connect(config, &session);
+
+  Prepared::ConstPtr prepared(prepare(&session, query));
+  ASSERT_TRUE(prepared);
+
+  use_keyspace(&session, "second");
+
+  // The second execution uses the keyspace that was stored by the first one
+  for (int i = 0; i < 2; ++i) {
+    statements.clear();
+    Future::Ptr future(execute_batch(&session, prepared));
+    ASSERT_TRUE(future->wait_for(WAIT_FOR_TIME));
+    EXPECT_FALSE(future->error()) << "batch " << i << ": " << future->error()->message;
+  }
+
+  statements.clear();
+  Future::Ptr future(session.execute(ExecuteRequest::ConstPtr(new ExecuteRequest(prepared.get()))));
+  ASSERT_TRUE(future->wait_for(WAIT_FOR_TIME));
+  EXPECT_FALSE(future->error()) << future->error()->message;
 
   close(&session);
 }
@@ -398,6 +796,56 @@ TEST_F(PreparedUnitTest, ChangedResultMetadata) {
     EXPECT_EQ(result->first_row().get_by_name("a")->to_string(), "1");
     EXPECT_EQ(result->first_row().get_by_name("b")->to_string(), "2");
   }
+
+  close(&session);
+}
+
+/**
+ * Verify that changed result metadata is stored with the original keyspace of the statement if the
+ * session was closed and connected again.
+ */
+TEST_F(PreparedUnitTest, ChangedResultMetadataAfterReconnect) {
+  PrepareStatements statements;
+
+  Vector<String> keyspaces;
+  keyspaces.push_back("first");
+  keyspaces.push_back("second");
+
+  mockssandra::SimpleRequestHandlerBuilder builder;
+  builder.on(OPCODE_PREPARE).execute(new PrepareQueryInKeyspace(&statements));
+  builder.on(OPCODE_EXECUTE).execute(new ExecuteWithChangedMetadata());
+  builder.on(OPCODE_BATCH).execute(new ExecuteBatch(&statements, "first." PREPARED_QUERY));
+  builder.on(OPCODE_QUERY)
+      .system_local_dse()
+      .system_peers_dse()
+      .use_keyspace(keyspaces)
+      .empty_rows_result(1);
+
+  mockssandra::SimpleCluster cluster(builder.build());
+  ASSERT_EQ(cluster.start_all(), 0);
+
+  Config config;
+  config.contact_points().push_back(Address("127.0.0.1", 9042));
+  config.set_protocol_version(ProtocolVersion(CASS_PROTOCOL_VERSION_V5));
+
+  Session session;
+  connect(config, &session, "first");
+
+  Prepared::ConstPtr prepared(prepare(&session, PREPARED_QUERY));
+  ASSERT_TRUE(prepared);
+
+  close(&session);
+  connect(config, &session, "first");
+  use_keyspace(&session, "second");
+
+  Future::Ptr future(session.execute(ExecuteRequest::ConstPtr(new ExecuteRequest(prepared.get()))));
+  ASSERT_TRUE(future->wait_for(WAIT_FOR_TIME));
+  EXPECT_FALSE(future->error()) << future->error()->message;
+
+  statements.clear();
+  Future::Ptr batch_future(execute_batch(&session, prepared));
+  ASSERT_TRUE(batch_future->wait_for(WAIT_FOR_TIME));
+  EXPECT_FALSE(batch_future->error()) << batch_future->error()->message;
 
   close(&session);
 }

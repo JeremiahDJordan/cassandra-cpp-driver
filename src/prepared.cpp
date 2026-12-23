@@ -82,7 +82,7 @@ Prepared::Prepared(const ResultResponse::Ptr& result,
     : result_(result)
     , id_(result->prepared_id().to_string())
     , query_(prepare_request->query())
-    , keyspace_(prepare_request->keyspace())
+    , keyspace_(result->prepared_keyspace())
     , request_settings_(prepare_request->settings()) {
   assert(result->protocol_version() > 0 && "The protocol version should be set");
   if (result->protocol_version() >= CASS_PROTOCOL_VERSION_V4) {
