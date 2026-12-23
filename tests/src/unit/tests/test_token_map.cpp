@@ -236,6 +236,24 @@ TEST(TokenMapUnitTest, ByteOrdered) {
   test_byte_ordered.verify();
 }
 
+TEST(TokenMapUnitTest, ByteOrderedHexTokens) {
+  TokenMap::Ptr token_map(TokenMap::from_partitioner(ByteOrderedPartitioner::name()));
+  add_keyspace_simple("ks", 1, token_map.get());
+
+  // The tokens "g" and "\xff" as in the "tokens" column of "system.local" and "system.peers"
+  token_map->add_host(create_host("1.0.0.1", TokenVec(1, "67")));
+  token_map->add_host(create_host("1.0.0.2", TokenVec(1, "ff")));
+  token_map->build();
+
+  const char* keys[] = { "a", "h", "zz" };
+  const char* addresses[] = { "1.0.0.1", "1.0.0.2", "1.0.0.2" };
+  for (int i = 0; i < 3; ++i) {
+    const CopyOnWriteHostVec& replicas = token_map->get_replicas("ks", keys[i]);
+    ASSERT_TRUE(replicas && replicas->size() == 1);
+    EXPECT_EQ((*replicas)[0]->address(), Address(addresses[i], 9042));
+  }
+}
+
 TEST(TokenMapUnitTest, RemoveHost) {
   TestTokenMap<Murmur3Partitioner> test_remove_host;
 

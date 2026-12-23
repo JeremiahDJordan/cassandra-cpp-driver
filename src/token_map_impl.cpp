@@ -20,8 +20,10 @@
 
 #include "md5.hpp"
 #include "murmur3.hpp"
+#include "utils.hpp"
 
 using namespace datastax;
+using namespace datastax::internal;
 using namespace datastax::internal::core;
 
 static int64_t parse_int64(const char* p, size_t n) {
@@ -150,8 +152,12 @@ RandomPartitioner::Token RandomPartitioner::hash(const StringRef& str) {
 }
 
 ByteOrderedPartitioner::Token ByteOrderedPartitioner::from_string(const StringRef& str) {
-  const uint8_t* data = reinterpret_cast<const uint8_t*>(str.data());
-  return Token(data, data + str.size());
+  String token;
+  if (!from_hex(str.to_string(), &token)) {
+    LOG_ERROR("Invalid token '%s'", str.to_string().c_str());
+    return Token();
+  }
+  return Token(token.begin(), token.end());
 }
 
 ByteOrderedPartitioner::Token ByteOrderedPartitioner::hash(const StringRef& str) {

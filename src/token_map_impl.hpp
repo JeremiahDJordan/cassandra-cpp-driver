@@ -156,7 +156,7 @@ inline std::ostream& operator<<(std::ostream& os, const RandomPartitioner::Token
 inline std::ostream& operator<<(std::ostream& os, const ByteOrderedPartitioner::Token& token) {
   for (ByteOrderedPartitioner::Token::const_iterator it = token.begin(), end = token.end();
        it != end; ++it) {
-    os << std::hex << *it;
+    os << std::hex << std::setfill('0') << std::setw(2) << static_cast<int>(*it);
   }
   return os;
 }
