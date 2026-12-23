@@ -106,16 +106,16 @@ private:
 
 class SetKeyspaceProcessor : public Task {
 public:
-  SetKeyspaceProcessor(const ConnectionPoolManager::Ptr& manager, const String& keyspace,
+  SetKeyspaceProcessor(const RequestProcessor::Ptr& request_processor, const String& keyspace,
                        const KeyspaceChangedHandler::Ptr& handler)
-      : manager_(manager)
+      : request_processor_(request_processor)
       , keyspace_(keyspace)
       , handler_(handler) {}
 
-  virtual void run(EventLoop* event_loop) { manager_->set_keyspace(keyspace_); }
+  virtual void run(EventLoop* event_loop) { request_processor_->internal_set_keyspace(keyspace_); }
 
 private:
-  ConnectionPoolManager::Ptr manager_;
+  const RequestProcessor::Ptr request_processor_;
   const String keyspace_;
   KeyspaceChangedHandler::Ptr handler_;
 };
@@ -234,9 +234,9 @@ void RequestProcessor::set_keyspace(const String& keyspace,
   // otherwise we're on a different thread so we'll wait for the keyspace
   // to be set in a task on the event loop thread.
   if (event_loop_->is_running_on()) {
-    connection_pool_manager_->set_keyspace(keyspace);
+    internal_set_keyspace(keyspace);
   } else {
-    event_loop_->add(new SetKeyspaceProcessor(connection_pool_manager_, keyspace, handler));
+    event_loop_->add(new SetKeyspaceProcessor(Ptr(this), keyspace, handler));
   }
 }
 
@@ -433,6 +433,10 @@ const ExecutionProfile* RequestProcessor::execution_profile(const String& name) 
 
 const LoadBalancingPolicy::Vec& RequestProcessor::load_balancing_policies() const {
   return load_balancing_policies_;
+}
+
+void RequestProcessor::internal_set_keyspace(const String& keyspace) {
+  if (connection_pool_manager_) connection_pool_manager_->set_keyspace(keyspace);
 }
 
 void RequestProcessor::internal_host_add(const Host::Ptr& host) {
