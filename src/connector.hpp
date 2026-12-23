@@ -197,7 +197,7 @@ private:
   void finish();
 
   void on_error(ConnectionError code, const String& message);
-  void maybe_start_segments();
+  void maybe_start_segments_or_compression();
   bool can_use_lz4() const;
   void on_ready_or_set_keyspace();
   void on_ready_or_register_for_events();

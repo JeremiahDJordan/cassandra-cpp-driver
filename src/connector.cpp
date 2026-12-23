@@ -95,7 +95,7 @@ void StartupCallback::on_internal_set(ResponseMessage* response) {
     case CQL_OPCODE_AUTHENTICATE: {
       AuthenticateResponse* auth =
           static_cast<AuthenticateResponse*>(response->response_body().get());
-      connector_->maybe_start_segments();
+      connector_->maybe_start_segments_or_compression();
       connector_->on_authenticate(auth->class_name());
       break;
     }
@@ -113,7 +113,7 @@ void StartupCallback::on_internal_set(ResponseMessage* response) {
       break;
 
     case CQL_OPCODE_READY:
-      connector_->maybe_start_segments();
+      connector_->maybe_start_segments_or_compression();
       connector_->on_ready_or_register_for_events();
       break;
 
@@ -265,17 +265,19 @@ void Connector::on_error(ConnectionError code, const String& message) {
   }
 }
 
-void Connector::maybe_start_segments() {
+void Connector::maybe_start_segments_or_compression() {
   if (protocol_version_.supports_segments()) {
     EventLoop* event_loop = static_cast<EventLoop*>(loop_->data);
     connection_->start_segments(can_use_lz4(), event_loop ? event_loop->segment_buffers() : NULL);
+  } else if (can_use_lz4()) {
+    connection_->start_compression();
   }
 }
 
 bool Connector::can_use_lz4() const {
 #if defined(HAVE_LZ4)
-  return settings_.compression == CASS_COMPRESSION_LZ4 &&
-         protocol_version_ == CASS_PROTOCOL_VERSION_V5 && supports_lz4(supported_options_);
+  return settings_.compression == CASS_COMPRESSION_LZ4 && !protocol_version_.is_dse() &&
+         supports_lz4(supported_options_);
 #else
   return false;
 #endif
@@ -305,6 +307,9 @@ void Connector::on_ready_or_register_for_events() {
 void Connector::on_supported(ResponseMessage* response) {
   SupportedResponse* supported = static_cast<SupportedResponse*>(response->response_body().get());
   supported_options_ = supported->supported_options();
+  if (can_use_lz4() && protocol_version_ != CASS_PROTOCOL_VERSION_V5) {
+    connection_->allow_compressed_responses();
+  }
 
   connection_->write_and_flush(RequestCallback::Ptr(new StartupCallback(
       this, Request::ConstPtr(new StartupRequest(settings_.application_name,

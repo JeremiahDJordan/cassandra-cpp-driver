@@ -19,6 +19,7 @@
 #include "response.hpp"
 
 #include "auth_responses.hpp"
+#include "compression.hpp"
 #include "error_response.hpp"
 #include "event_response.hpp"
 #include "logger.hpp"
@@ -101,6 +102,12 @@ bool ResponseMessage::allocate_body(int8_t opcode) {
   }
 }
 
+bool ResponseMessage::is_compressed() const {
+  // Protocol v5 compresses segments instead and ignores the flag.
+  return (flags_ & CASS_FLAG_COMPRESSION) && version_ >= CASS_PROTOCOL_VERSION_V3 &&
+         version_ != CASS_PROTOCOL_VERSION_V5;
+}
+
 size_t ResponseMessage::remaining_body(char** pos) const {
   if (!is_header_received_ || is_body_ready_ || body_buffer_pos_ == NULL || length_ <= 0) return 0;
 
@@ -156,6 +163,11 @@ ssize_t ResponseMessage::decode(const char* input, size_t size) {
 
       decode_int32(buffer, length_);
 
+      if (is_compressed() && !allows_compression_) {
+        LOG_ERROR("Received a compressed response, but compression wasn't negotiated");
+        return -1;
+      }
+
       is_header_received_ = true;
 
       // If a deprecated version of the protocol is encountered then we fake
@@ -191,7 +203,15 @@ ssize_t ResponseMessage::decode(const char* input, size_t size) {
     body_buffer_pos_ += needed;
     input_pos += needed;
     assert(body_buffer_pos_ == response_body_->data() + length_);
-    Decoder decoder(response_body_->data(), length_, ProtocolVersion(version_));
+    int32_t body_size = length_;
+    if (is_compressed()) {
+      compressed_body_ = response_body_->buffer();
+      body_buffer_pos_ = NULL;
+      if (!decompress_body(compressed_body_->data(), length_, response_body_.get(), &body_size)) {
+        return -1;
+      }
+    }
+    Decoder decoder(response_body_->data(), body_size, ProtocolVersion(version_));
 
     if (flags_ & CASS_FLAG_TRACING) {
       if (!response_body_->decode_trace_id(decoder)) return -1;

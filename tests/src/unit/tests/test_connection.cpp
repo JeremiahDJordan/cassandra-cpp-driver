@@ -129,6 +129,9 @@ public:
 
     virtual void on_run(mockssandra::Request* request) const {
       EXPECT_EQ(request->client()->uses_lz4(), is_compressed_);
+      if (request->version() < 5) {
+        EXPECT_EQ((request->flags() & CASS_FLAG_COMPRESSION) != 0, is_compressed_);
+      }
       run_next(request);
     }
 
@@ -303,8 +306,9 @@ public:
     *remaining = sizeof(sizes) / sizeof(sizes[0]);
     Connection::Ptr connection(connector->release_connection());
     for (int i = 0; i < *remaining; ++i) {
+      const String query(sizes[i] + String(100, ' ')); // Gets smaller with compression
       connection->write(
-          ResultCallback::Ptr(new ResultCallback(connection.get(), sizes[i], remaining)));
+          ResultCallback::Ptr(new ResultCallback(connection.get(), query, remaining)));
     }
     connection->flush();
   }
@@ -469,7 +473,50 @@ TEST_F(ConnectionUnitTest, SslLz4) { check_lz4(CASS_PROTOCOL_VERSION_V5, true, t
 
 TEST_F(ConnectionUnitTest, Lz4NotSupported) { check_lz4(CASS_PROTOCOL_VERSION_V5, false, false); }
 
-TEST_F(ConnectionUnitTest, Lz4WithProtocolV4) { check_lz4(CASS_PROTOCOL_VERSION_V4, true, false); }
+TEST_F(ConnectionUnitTest, Lz4WithProtocolV3) { check_lz4(CASS_PROTOCOL_VERSION_V3, true, true); }
+
+TEST_F(ConnectionUnitTest, Lz4WithProtocolV4) { check_lz4(CASS_PROTOCOL_VERSION_V4, true, true); }
+
+TEST_F(ConnectionUnitTest, SslLz4WithProtocolV4) {
+  check_lz4(CASS_PROTOCOL_VERSION_V4, true, true, true);
+}
+
+TEST_F(ConnectionUnitTest, Lz4SomeHostsWithProtocolV4) {
+  const Address with_lz4("127.0.0.1", PORT);
+  const Address without_lz4("127.0.0.2", PORT);
+
+  mockssandra::SimpleRequestHandlerBuilder builder;
+  builder.on(mockssandra::OPCODE_OPTIONS)
+      .is_address(with_lz4)
+      .then(mockssandra::Action::Builder().supported_lz4())
+      .supported();
+  builder.on(mockssandra::OPCODE_QUERY)
+      .is_address(with_lz4)
+      .then(mockssandra::Action::Builder()
+                .execute(new CheckCompression(true))
+                .execute(new SendResult()))
+      .execute(new CheckCompression(false))
+      .execute(new SendResult());
+  mockssandra::SimpleCluster cluster(builder.build(), 2);
+  ASSERT_EQ(cluster.start_all(), 0);
+
+  int remaining[] = { -1, -1 };
+  ConnectionSettings settings;
+  settings.compression = CASS_COMPRESSION_LZ4;
+  Connector::Ptr connectors[] = {
+    Connector::Ptr(new Connector(Host::Ptr(new Host(with_lz4)), CASS_PROTOCOL_VERSION_V4,
+                                 bind_callback(on_connected_request_results, &remaining[0]))),
+    Connector::Ptr(new Connector(Host::Ptr(new Host(without_lz4)), CASS_PROTOCOL_VERSION_V4,
+                                 bind_callback(on_connected_request_results, &remaining[1])))
+  };
+  connectors[0]->with_settings(settings)->connect(loop());
+  connectors[1]->with_settings(settings)->connect(loop());
+
+  uv_run(loop(), UV_RUN_DEFAULT);
+
+  EXPECT_EQ(remaining[0], 0);
+  EXPECT_EQ(remaining[1], 0);
+}
 #endif
 
 TEST_F(ConnectionUnitTest, AuthV5) {
