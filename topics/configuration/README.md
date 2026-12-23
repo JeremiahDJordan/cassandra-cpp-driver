@@ -218,6 +218,9 @@ cass_cluster_set_protocol_version(cluster, CASS_PROTOCOL_VERSION_V5);
 cass_cluster_free(cluster);
 ```
 
+The same protocol version is used for all hosts. If a host is older than
+Cassandra 4.0 when the session connects, the driver uses v4.
+
 ## Speculative Execution
 
 For certain applications it is of the utmost importance to minimize latency.

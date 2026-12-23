@@ -76,7 +76,9 @@ void StartupCallback::on_internal_set(ResponseMessage* response) {
       ErrorResponse* error = static_cast<ErrorResponse*>(response->response_body().get());
       Connector::ConnectionError error_code = Connector::CONNECTION_ERROR_RESPONSE;
       if (error->code() == CQL_ERROR_PROTOCOL_ERROR &&
-          error->message().find("Invalid or unsupported protocol version") != StringRef::npos) {
+          (error->message().find("Invalid or unsupported protocol version") != StringRef::npos ||
+           // Protocol v5 is a beta version in Cassandra 3.10 and 3.11
+           error->message().find("Beta version of the protocol used") != StringRef::npos)) {
         error_code = Connector::CONNECTION_ERROR_INVALID_PROTOCOL;
       } else if (error->code() == CQL_ERROR_BAD_CREDENTIALS) {
         error_code = Connector::CONNECTION_ERROR_AUTH;

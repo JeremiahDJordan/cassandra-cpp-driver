@@ -1604,7 +1604,8 @@ cass_cluster_set_authenticator_callbacks(CassCluster* cluster,
  * Sets the protocol version. The driver will automatically downgrade to the lowest
  * supported protocol version.
  *
- * <b>Note:</b> CASS_PROTOCOL_VERSION_V5 requires Cassandra 4.0 or later.
+ * <b>Note:</b> CASS_PROTOCOL_VERSION_V5 requires Cassandra 4.0 or later on all hosts. If the
+ * cluster has older hosts when the session connects then CASS_PROTOCOL_VERSION_V4 is used.
  *
  * <b>Default:</b> CASS_PROTOCOL_VERSION_V4 or CASS_PROTOCOL_VERSION_DSEV2 when
  * using the DSE driver with DataStax Enterprise.
