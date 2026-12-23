@@ -42,6 +42,7 @@ public:
       : Response(CQL_OPCODE_RESULT)
       , kind_(CASS_RESULT_KIND_VOID)
       , has_more_pages_(false)
+      , response_column_count_(0)
       , row_count_(0) {
     first_row_.set_result(this);
   }
@@ -58,7 +59,8 @@ public:
 
   const ResultMetadata::Ptr& metadata() const { return metadata_; }
 
-  void set_metadata(const ResultMetadata::Ptr& metadata);
+  // Returns false if the first row can't be decoded with the metadata
+  bool set_metadata(const ResultMetadata::Ptr& metadata);
 
   const ResultMetadata::Ptr& result_metadata() const { return result_metadata_; }
 
@@ -113,6 +115,7 @@ private:
   StringRef keyspace_;           // rows, set keyspace, and schema change
   StringRef table_;              // rows, and schema change
   StringRef new_metadata_id_;    // rows result, protocol v5/DSEv2
+  int32_t response_column_count_; // also set without metadata
   int32_t row_count_;
   Decoder row_decoder_;
   Row first_row_;

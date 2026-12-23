@@ -214,7 +214,7 @@ bool Value::update(const Decoder& decoder) {
   is_null_ = decoder_.is_null();
   if (!is_null_) {
     if (data_type_->is_collection()) {
-      return decoder_.decode_int32(count_);
+      return decoder_.decode_collection_count(data_type_->is_map(), count_);
     } else if (data_type_->is_tuple()) {
       const CompositeType& composite_type = static_cast<const CompositeType&>(*data_type_);
       count_ = composite_type.types().size();

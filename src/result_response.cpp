@@ -25,6 +25,8 @@
 #include "result_response.hpp"
 #include "serialization.hpp"
 
+#include <algorithm>
+
 using namespace datastax;
 using namespace datastax::internal;
 using namespace datastax::internal::core;
@@ -105,9 +107,24 @@ class DataTypeDecoder {
 public:
   DataTypeDecoder(Decoder& decoder, SimpleDataTypeCache& cache)
       : decoder_(decoder)
-      , cache_(cache) {}
+      , cache_(cache)
+      , depth_(0) {}
 
   DataType::ConstPtr decode() {
+    if (depth_ == MAX_DEPTH) {
+      LOG_ERROR("Data type is nested more than %d levels", static_cast<int>(MAX_DEPTH));
+      return DataType::NIL;
+    }
+    ++depth_;
+    DataType::ConstPtr data_type(decode_type());
+    --depth_;
+    return data_type;
+  }
+
+private:
+  enum { MAX_DEPTH = 64 };
+
+  DataType::ConstPtr decode_type() {
     decoder_.set_type("data type");
     uint16_t value_type;
     if (!decoder_.decode_uint16(value_type)) return DataType::NIL;
@@ -132,7 +149,6 @@ public:
     }
   }
 
-private:
   DataType::ConstPtr decode_custom() {
     StringRef class_name;
     if (!decoder_.decode_string(&class_name)) return DataType::NIL;
@@ -146,10 +162,8 @@ private:
 
   DataType::ConstPtr decode_collection(CassValueType collection_type) {
     DataType::Vec types;
-    types.push_back(decode());
-    if (collection_type == CASS_VALUE_TYPE_MAP) {
-      types.push_back(decode());
-    }
+    if (!decode_and_add(types)) return DataType::NIL;
+    if (collection_type == CASS_VALUE_TYPE_MAP && !decode_and_add(types)) return DataType::NIL;
     return DataType::ConstPtr(new CollectionType(collection_type, types, false));
   }
 
@@ -167,7 +181,9 @@ private:
     for (uint16_t i = 0; i < n; ++i) {
       StringRef field_name;
       if (!decoder_.decode_string(&field_name)) return DataType::NIL;
-      fields.push_back(UserType::Field(field_name.to_string(), decode()));
+      DataType::ConstPtr field_type(decode());
+      if (!field_type) return DataType::NIL;
+      fields.push_back(UserType::Field(field_name.to_string(), field_type));
     }
     return DataType::ConstPtr(
         new UserType(keyspace.to_string(), type_name.to_string(), fields, false));
@@ -179,19 +195,25 @@ private:
 
     DataType::Vec types;
     for (uint16_t i = 0; i < n; ++i) {
-      types.push_back(decode());
+      if (!decode_and_add(types)) return DataType::NIL;
     }
     return DataType::ConstPtr(new TupleType(types, false));
+  }
+
+  bool decode_and_add(DataType::Vec& types) {
+    types.push_back(decode());
+    return !!types.back();
   }
 
 private:
   Decoder& decoder_;
   SimpleDataTypeCache& cache_;
+  int depth_;
 };
 
-void ResultResponse::set_metadata(const ResultMetadata::Ptr& metadata) {
+bool ResultResponse::set_metadata(const ResultMetadata::Ptr& metadata) {
   metadata_ = metadata;
-  decode_first_row();
+  return decode_first_row();
 }
 
 bool ResultResponse::decode(Decoder& decoder) {
@@ -223,7 +245,7 @@ bool ResultResponse::decode(Decoder& decoder) {
       break;
 
     default:
-      assert(false);
+      LOG_ERROR("Invalid result kind %d", kind_);
       break;
   }
 
@@ -237,7 +259,8 @@ bool ResultResponse::decode_metadata(Decoder& decoder, ResultMetadata::Ptr* meta
   CHECK_RESULT(decoder.decode_int32(flags));
 
   int32_t column_count = 0;
-  CHECK_RESULT(decoder.decode_int32(column_count));
+  CHECK_RESULT(decoder.decode_int32(column_count) && column_count >= 0);
+  response_column_count_ = column_count;
 
   if (flags & CASS_RESULT_FLAG_METADATA_CHANGED) {
     if (decoder.protocol_version().supports_result_metadata_id()) {
@@ -274,6 +297,8 @@ bool ResultResponse::decode_metadata(Decoder& decoder, ResultMetadata::Ptr* meta
       CHECK_RESULT(decoder.decode_string(&table_));
     }
 
+    // At least the length of the name and the type of each column
+    CHECK_RESULT(decoder.check_count(column_count, 2 * sizeof(uint16_t), "columns"));
     metadata->reset(new ResultMetadata(column_count, this->buffer()));
 
     SimpleDataTypeCache cache;
@@ -311,7 +336,13 @@ bool ResultResponse::decode_first_row() {
 
 bool ResultResponse::decode_rows(Decoder& decoder) {
   CHECK_RESULT(decode_metadata(decoder, &metadata_));
-  CHECK_RESULT(decoder.decode_int32(row_count_));
+  CHECK_RESULT(decoder.decode_int32(row_count_) && row_count_ >= 0);
+  if (row_count_ > 0) {
+    // At least the length of a value for each column, and of one value for each row
+    CHECK_RESULT(decoder.check_count(response_column_count_, sizeof(int32_t), "columns"));
+    CHECK_RESULT(decoder.check_count(
+        row_count_, std::max(response_column_count_, 1) * sizeof(int32_t), "rows"));
+  }
   row_decoder_ = decoder;
   CHECK_RESULT(decode_first_row());
   return true;
