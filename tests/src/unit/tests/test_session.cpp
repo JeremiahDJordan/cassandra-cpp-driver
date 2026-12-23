@@ -1013,3 +1013,74 @@ TEST_F(SessionUnitTest, DbaasDefaultConsistencyExecutionProfileNotUpdate) {
 
   close(&session);
 }
+
+/**
+ * Counts the requests on all nodes.
+ */
+struct CountRequests : public mockssandra::Action {
+  CountRequests(Atomic<int>* count)
+      : count(count) {}
+
+  virtual void on_run(mockssandra::Request* request) const {
+    count->fetch_add(1);
+    run_next(request);
+  }
+
+  Atomic<int>* count;
+};
+
+TEST_F(SessionUnitTest, SetKeyspaceResponseAfterTimeout) {
+  Atomic<int> count(0);
+
+  mockssandra::Action::Builder use_with_delay;
+  use_with_delay.wait(400).use_keyspace("foo");
+  mockssandra::Action::Builder count_and_respond;
+  count_and_respond.execute(new CountRequests(&count)).void_result();
+
+  mockssandra::SimpleRequestHandlerBuilder builder;
+  builder.on(mockssandra::OPCODE_QUERY)
+      .system_local()
+      .system_peers()
+      .is_query("INSERT")
+      .then(count_and_respond)
+      .is_query("USE foo")
+      .then(mockssandra::Action::Builder()
+                .is_address("127.0.0.1")
+                .then(use_with_delay)
+                .use_keyspace("foo"))
+      .empty_rows_result(1);
+  mockssandra::SimpleCluster cluster(builder.build(), 2);
+  ASSERT_EQ(cluster.start_all(), 0);
+
+  Config config;
+  config.contact_points().push_back(Address("127.0.0.1", 9042));
+  config.set_request_timeout(200);
+  config.set_use_schema(false);
+
+  Session session;
+  connect(config, &session);
+
+  QueryRequest::Ptr use_request(new QueryRequest("USE foo", 0));
+  use_request->set_host(Address("127.0.0.2", 9042));
+  Future::Ptr use_future(session.execute(Request::ConstPtr(use_request)));
+  ASSERT_TRUE(use_future->wait_for(WAIT_FOR_TIME));
+  ASSERT_FALSE(use_future->error());
+
+  // One of two requests uses 127.0.0.1, where the keyspace isn't set in time
+  for (int i = 1; i <= 2; ++i) {
+    Future::Ptr future(session.execute(Request::ConstPtr(new QueryRequest("INSERT", 0))));
+    ASSERT_TRUE(future->wait_for(WAIT_FOR_TIME));
+    ASSERT_FALSE(future->error()) << future->error()->message;
+  }
+
+  // This request is answered after the late response on the same connection
+  QueryRequest::Ptr last_request(new QueryRequest("SELECT", 0));
+  last_request->set_host(Address("127.0.0.1", 9042));
+  last_request->set_request_timeout_ms(5000);
+  Future::Ptr last_future(session.execute(Request::ConstPtr(last_request)));
+  EXPECT_TRUE(last_future->wait_for(WAIT_FOR_TIME));
+  EXPECT_FALSE(last_future->error());
+  EXPECT_EQ(2, count.load());
+
+  close(&session);
+}
