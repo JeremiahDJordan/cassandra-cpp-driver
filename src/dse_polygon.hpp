@@ -139,7 +139,7 @@ private:
     BinaryIterator() {}
     BinaryIterator(const cass_byte_t* rings_begin, const cass_byte_t* rings_end,
                    WkbByteOrder byte_order)
-        : state_(STATE_NUM_POINTS)
+        : state_(rings_begin < rings_end ? STATE_NUM_POINTS : STATE_DONE)
         , position_(rings_begin)
         , rings_end_(rings_end)
         , points_end_(NULL)

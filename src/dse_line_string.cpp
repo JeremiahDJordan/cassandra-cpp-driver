@@ -127,12 +127,13 @@ CassError LineStringIterator::reset_binary(const CassValue* value) {
   num_points = decode_uint32(pos, byte_order);
   pos += sizeof(cass_uint32_t);
 
-  if (size < 2 * num_points * sizeof(cass_double_t)) {
+  if (num_points > size / (2 * sizeof(cass_double_t))) {
     return CASS_ERROR_LIB_NOT_ENOUGH_DATA;
   }
 
   num_points_ = num_points;
-  binary_iterator_ = BinaryIterator(pos, pos + size, byte_order);
+  binary_iterator_ =
+      BinaryIterator(pos, pos + num_points * 2 * sizeof(cass_double_t), byte_order);
   iterator_ = &binary_iterator_;
 
   return CASS_OK;
