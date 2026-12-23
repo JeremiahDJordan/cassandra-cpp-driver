@@ -314,6 +314,8 @@ private:
   void retry_current_host();
   void retry_next_host();
 
+  void decrement_inflight_requests();
+
   virtual void on_write(Connection* connection);
 
   virtual void on_set(ResponseMessage* response);

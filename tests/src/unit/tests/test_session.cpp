@@ -1138,5 +1138,12 @@ TEST_F(SessionUnitTest, SetKeyspaceResponseAfterTimeout) {
   EXPECT_FALSE(last_future->error());
   EXPECT_EQ(2, count.load());
 
+  const char* addresses[] = { "127.0.0.1", "127.0.0.2" };
+  for (int i = 0; i < 2; ++i) {
+    Host::Ptr host(session.cluster()->find_host(Address(addresses[i], 9042)));
+    ASSERT_TRUE(host);
+    EXPECT_EQ(0, host->inflight_request_count());
+  }
+
   close(&session);
 }
