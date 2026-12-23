@@ -667,6 +667,7 @@ template <class Partitioner>
 void TokenMapImpl<Partitioner>::update_host_and_build(const Host::Ptr& host) {
   uint64_t start = uv_hrtime();
   remove_host_tokens(host);
+  hosts_.erase(host);
 
   update_host_ids(host);
   hosts_.insert(host);
