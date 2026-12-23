@@ -22,9 +22,6 @@
 #define SSL_WRITE_SIZE 8192
 #define SSL_ENCRYPTED_BUFS_COUNT 16
 
-#define MAX_BUFFER_REUSE_NO 8
-#define BUFFER_REUSE_SIZE 64 * 1024
-
 using namespace datastax::internal;
 using namespace datastax::internal::core;
 
@@ -60,39 +57,15 @@ size_t SocketWrite::flush() {
   return total;
 }
 
-SocketHandler::~SocketHandler() {
-  while (!buffer_reuse_list_.empty()) {
-    uv_buf_t buf = buffer_reuse_list_.top();
-    Memory::free(buf.base);
-    buffer_reuse_list_.pop();
-  }
-}
-
 SocketWriteBase* SocketHandler::new_pending_write(Socket* socket) {
   return new SocketWrite(socket);
 }
 
 void SocketHandler::alloc_buffer(size_t suggested_size, uv_buf_t* buf) {
-  if (suggested_size <= BUFFER_REUSE_SIZE) {
-    if (!buffer_reuse_list_.empty()) {
-      *buf = buffer_reuse_list_.top();
-      buffer_reuse_list_.pop();
-    } else {
-      *buf = uv_buf_init(reinterpret_cast<char*>(Memory::malloc(BUFFER_REUSE_SIZE)),
-                         BUFFER_REUSE_SIZE);
-    }
-  } else {
-    *buf = uv_buf_init(reinterpret_cast<char*>(Memory::malloc(suggested_size)), suggested_size);
-  }
+  read_buffers_->alloc_buffer(suggested_size, buf);
 }
 
-void SocketHandler::free_buffer(const uv_buf_t* buf) {
-  if (buf->len == BUFFER_REUSE_SIZE && buffer_reuse_list_.size() < MAX_BUFFER_REUSE_NO) {
-    buffer_reuse_list_.push(*buf);
-    return;
-  }
-  Memory::free(buf->base);
-}
+void SocketHandler::free_buffer(const uv_buf_t* buf) { read_buffers_->free_buffer(buf); }
 
 /**
  * A SSL socket write handler.

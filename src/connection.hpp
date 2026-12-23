@@ -35,8 +35,9 @@ class Connection;
  */
 class ConnectionHandler : public SocketHandler {
 public:
-  ConnectionHandler(Connection* connection)
-      : connection_(connection)
+  ConnectionHandler(Connection* connection, ReadBufferCache* read_buffers = NULL)
+      : SocketHandler(read_buffers)
+      , connection_(connection)
       , is_reading_body_(false) {}
 
   virtual void alloc_buffer(size_t suggested_size, uv_buf_t* buf);

@@ -20,6 +20,7 @@
 
 #include "auth_responses.hpp"
 #include "connection.hpp"
+#include "event_loop.hpp"
 #include "metrics.hpp"
 #include "serialization.hpp"
 #include "supported_response.hpp"
@@ -343,7 +344,9 @@ void Connector::on_connect(SocketConnector* socket_connector) {
       socket->set_handler(
           new SslConnectionHandler(socket_connector->ssl_session().release(), connection_.get()));
     } else {
-      socket->set_handler(new ConnectionHandler(connection_.get()));
+      EventLoop* event_loop = static_cast<EventLoop*>(loop_->data);
+      socket->set_handler(new ConnectionHandler(
+          connection_.get(), event_loop ? event_loop->read_buffers() : NULL));
     }
 
     connection_->write_and_flush(
