@@ -20,6 +20,7 @@ BuildRoot: %{_tmppath}/%{name}-%{version}-%{release}-root
 BuildRequires: cmake >= 3.10
 BuildRequires: libuv-devel >= %{libuv_version}
 BuildRequires: openssl-devel >= 3.0.0
+BuildRequires: zlib-devel
 
 %description
 A modern, feature-rich, and highly tunable C/C++ client library for Apache
@@ -30,9 +31,10 @@ Query Language along with extensions for DataStax Products.
 Summary: Development libraries for ${name}
 Group: Development/Tools
 Requires: %{name} = %{epoch}:%{version}-%{release}
-Requires: libuv >= %{libuv_version}
-Requires: openssl >= 3.0.0
+Requires: libuv-devel >= %{libuv_version}
+Requires: openssl-devel >= 3.0.0
 Requires: krb5-libs
+Requires: zlib-devel
 Requires: pkgconfig
 
 %description devel
@@ -63,6 +65,8 @@ sed -e "s#@prefix@#%{_prefix}#g" \
     -e "s#@libdir@#%{_libdir}#g" \
     -e "s#@includedir@#%{_includedir}#g" \
     -e "s#@version@#%{version}#g" \
+    -e "s#@static_requires@#libuv, openssl, zlib#g" \
+    -e "s#@static_libs@#-lstdc++ -lm#g" \
     %SOURCE2 > %{buildroot}/%{_libdir}/pkgconfig/cassandra_static.pc
 
 %clean

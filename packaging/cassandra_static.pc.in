@@ -6,8 +6,7 @@ includedir=@includedir@
 Name: cassandra
 Description: A C/C++ client driver for Apache Cassandra and DataStax Products
 Version: @version@
-Requires: libuv
-Requires: openssl
-Libs: -L${libdir} -lcassandra_static -lstdc++
+Requires: @static_requires@
+Libs: -L${libdir} -lcassandra_static @static_libs@
 Cflags: -I${includedir}
 URL: https://github.com/apache/cassandra-cpp-driver/
