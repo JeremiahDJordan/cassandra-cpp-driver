@@ -21,6 +21,7 @@
 #include "protocol.hpp"
 #include "random.hpp"
 #include "round_robin_policy.hpp"
+#include "supported_response.hpp"
 
 using namespace datastax;
 using namespace datastax::internal;
@@ -57,6 +58,19 @@ private:
 };
 
 }}} // namespace datastax::internal::core
+
+static bool supports_protocol_v5(const HostMap& hosts) {
+  for (HostMap::const_iterator it = hosts.begin(), end = hosts.end(); it != end; ++it) {
+    const VersionNumber& version = it->second->server_version();
+    if (version.major_version() > 0 && version < VersionNumber(4, 0, 0)) { // 0 if it's unknown
+      LOG_WARN("Host %s is older than Cassandra 4.0 and does not support protocol version v5. "
+               "Using protocol version v4 for all hosts.",
+               it->first.to_string().c_str());
+      return false;
+    }
+  }
+  return true;
+}
 
 ClusterConnector::ClusterConnector(const AddressVec& contact_points,
                                    ProtocolVersion protocol_version, const Callback& callback)
@@ -205,6 +219,13 @@ void ClusterConnector::on_connect(ControlConnector* connector) {
   // Otherwise, initialize the cluster and handle errors.
   if (connector->is_ok()) {
     const HostMap& hosts(connector->hosts());
+
+    // The same protocol version is used for all hosts
+    if (connector->protocol_version() == CASS_PROTOCOL_VERSION_V5 && !supports_protocol_v5(hosts)) {
+      internal_connect(connector->address(), ProtocolVersion(CASS_PROTOCOL_VERSION_V4));
+      return;
+    }
+
     LoadBalancingPolicy::Vec policies;
 
     HostMap::const_iterator host_it = hosts.find(connector->address());
@@ -261,6 +282,19 @@ void ClusterConnector::on_connect(ControlConnector* connector) {
     cluster_.reset(new Cluster(connector->release_connection(), listener_, event_loop_,
                                connected_host, hosts, connector->schema(), default_policy, policies,
                                local_dc_, connector->supported_options(), settings_));
+
+    if (settings_.control_connection_settings.connection_settings.compression !=
+        CASS_COMPRESSION_NONE) {
+      if (connector->protocol_version() != CASS_PROTOCOL_VERSION_V5) {
+        LOG_WARN("Compression is only supported with protocol version v5. Using protocol version "
+                 "%s without compression.",
+                 connector->protocol_version().to_string().c_str());
+      } else if (!supports_lz4(connector->supported_options())) {
+        LOG_WARN("Host %s doesn't support compression with LZ4. Hosts that don't support it are "
+                 "used without compression.",
+                 connector->address().to_string().c_str());
+      }
+    }
 
     // Clear any connection errors and set the final negotiated protocol version.
     error_code_ = CLUSTER_OK;

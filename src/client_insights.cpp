@@ -310,7 +310,7 @@ private:
     writer.Key("heartbeatInterval");
     writer.Uint64(config_.connection_heartbeat_interval_secs() * 1000); // in milliseconds
     writer.Key("compression");
-    writer.String("NONE"); // TODO: Update once compression is added
+    writer.String(connection_->uses_lz4() ? "LZ4" : "NONE");
     reconnection_policy(writer);
     ssl(writer);
     auth_provider(writer);
@@ -465,7 +465,7 @@ private:
     writer.Key("protocolVersion");
     writer.Uint(config_.protocol_version().value());
     writer.Key("useBetaProtocol");
-    writer.Bool(config_.use_beta_protocol_version());
+    writer.Bool(false);
     writer.Key("threadCountIo");
     writer.Uint(config_.thread_count_io());
     writer.Key("queueSizeIo");

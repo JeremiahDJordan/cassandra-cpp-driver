@@ -20,6 +20,7 @@
 
 #include "logger.hpp"
 #include "serialization.hpp"
+#include "string_ref.hpp"
 #include "utils.hpp"
 
 #include <algorithm>
@@ -43,4 +44,16 @@ bool SupportedResponse::decode(Decoder& decoder) {
   }
 
   return true;
+}
+
+bool datastax::internal::core::supports_lz4(const StringMultimap& supported_options) {
+  StringMultimap::const_iterator options_it = supported_options.find("COMPRESSION");
+  if (options_it == supported_options.end()) return false;
+
+  const Vector<String>& algorithms = options_it->second;
+  for (Vector<String>::const_iterator it = algorithms.begin(), end = algorithms.end(); it != end;
+       ++it) {
+    if (iequals(*it, "lz4")) return true;
+  }
+  return false;
 }

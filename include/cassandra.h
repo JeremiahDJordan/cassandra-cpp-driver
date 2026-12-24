@@ -638,6 +638,11 @@ typedef enum CassSslTlsVersion_ {
   CASS_SSL_VERSION_TLS1_3 = 0x03
 } CassSslTlsVersion;
 
+typedef enum CassCompressionType_ {
+  CASS_COMPRESSION_NONE = 0x00,
+  CASS_COMPRESSION_LZ4  = 0x01
+} CassCompressionType;
+
 typedef enum CassProtocolVersion_ {
   CASS_PROTOCOL_VERSION_V1    = 0x01, /**< Deprecated */
   CASS_PROTOCOL_VERSION_V2    = 0x02, /**< Deprecated */
@@ -706,6 +711,8 @@ typedef enum  CassErrorSource_ {
   XX(CASS_ERROR_SOURCE_SERVER, CASS_ERROR_SERVER_READ_FAILURE, 0x1300, "Read failure") \
   XX(CASS_ERROR_SOURCE_SERVER, CASS_ERROR_SERVER_FUNCTION_FAILURE, 0x1400, "Function failure") \
   XX(CASS_ERROR_SOURCE_SERVER, CASS_ERROR_SERVER_WRITE_FAILURE, 0x1500, "Write failure") \
+  XX(CASS_ERROR_SOURCE_SERVER, CASS_ERROR_SERVER_CDC_WRITE_FAILURE, 0x1600, "CDC write failure") \
+  XX(CASS_ERROR_SOURCE_SERVER, CASS_ERROR_SERVER_CAS_WRITE_UNKNOWN, 0x1700, "CAS write unknown") \
   XX(CASS_ERROR_SOURCE_SERVER, CASS_ERROR_SERVER_SYNTAX_ERROR, 0x2000, "Syntax error") \
   XX(CASS_ERROR_SOURCE_SERVER, CASS_ERROR_SERVER_UNAUTHORIZED, 0x2100, "Unauthorized") \
   XX(CASS_ERROR_SOURCE_SERVER, CASS_ERROR_SERVER_INVALID_QUERY, 0x2200, "Invalid query") \
@@ -1602,7 +1609,10 @@ cass_cluster_set_authenticator_callbacks(CassCluster* cluster,
  * Sets the protocol version. The driver will automatically downgrade to the lowest
  * supported protocol version.
  *
- * <b>Default:</b> CASS_PROTOCOL_VERSION_V4 or CASS_PROTOCOL_VERSION_DSEV1 when
+ * <b>Note:</b> CASS_PROTOCOL_VERSION_V5 requires Cassandra 4.0 or later on all hosts. If the
+ * cluster has older hosts when the session connects then CASS_PROTOCOL_VERSION_V4 is used.
+ *
+ * <b>Default:</b> CASS_PROTOCOL_VERSION_V4 or CASS_PROTOCOL_VERSION_DSEV2 when
  * using the DSE driver with DataStax Enterprise.
  *
  * @public @memberof CassCluster
@@ -1610,25 +1620,23 @@ cass_cluster_set_authenticator_callbacks(CassCluster* cluster,
  * @param[in] cluster
  * @param[in] protocol_version
  * @return CASS_OK if successful, otherwise an error occurred.
- *
- * @see cass_cluster_set_use_beta_protocol_version()
  */
 CASS_EXPORT CassError
 cass_cluster_set_protocol_version(CassCluster* cluster,
                                   int protocol_version);
 
 /**
- * Use the newest beta protocol version. This currently enables the use of
- * protocol version v5 (CASS_PROTOCOL_VERSION_V5) or DSEv2 (CASS_PROTOCOL_VERSION_DSEV2)
- * when using the DSE driver with DataStax Enterprise.
+ * Use the newest beta protocol version. This currently does nothing because there is
+ * no beta protocol version. Use cass_cluster_set_protocol_version() to enable protocol
+ * version v5 (CASS_PROTOCOL_VERSION_V5).
  *
  * <b>Default:</b> cass_false
  *
  * @public @memberof CassCluster
  *
  * @param[in] cluster
- * @param[in] enable if false the highest non-beta protocol version will be used
- * @return CASS_OK if successful, otherwise an error occurred.
+ * @param[in] enable
+ * @return CASS_OK
  */
 CASS_EXPORT CassError
 cass_cluster_set_use_beta_protocol_version(CassCluster* cluster,
@@ -2752,6 +2760,8 @@ cass_cluster_set_prepare_on_up_or_add_host(CassCluster* cluster,
  * <b>COMPACT_STORAGE</b> will operate in "compatibility mode" for
  * <b>BATCH</b>, <b>DELETE</b>, <b>SELECT</b>, and <b>UPDATE</b> CQL operations.
  *
+ * <b>Note:</b> This has no effect with protocol version v5, which doesn't have this option.
+ *
  * <b>Default:</b> cass_false
  *
  * @cassandra{3.0.16+}
@@ -2766,6 +2776,32 @@ cass_cluster_set_prepare_on_up_or_add_host(CassCluster* cluster,
 CASS_EXPORT CassError
 cass_cluster_set_no_compact(CassCluster* cluster,
                             cass_bool_t enabled);
+
+/**
+ * Sets the compression of requests and responses. It saves network traffic, but needs
+ * more CPU time in the client and in the server.
+ *
+ * It's only used with protocol version v5 (CASS_PROTOCOL_VERSION_V5) and with hosts that
+ * support it. Each connection negotiates it, so connections to other hosts aren't compressed.
+ *
+ * <b>Default:</b> CASS_COMPRESSION_NONE
+ *
+ * <b>Note:</b> CASS_COMPRESSION_LZ4 requires a driver that was built with CASS_USE_LZ4.
+ *
+ * @cassandra{4.0+}
+ *
+ * @public @memberof CassCluster
+ *
+ * @param[in] cluster
+ * @param[in] compression
+ * @return CASS_OK if successful, CASS_ERROR_LIB_BAD_PARAMS if the compression type isn't
+ * valid, or CASS_ERROR_LIB_NOT_IMPLEMENTED if the driver was built without LZ4.
+ *
+ * @see cass_cluster_set_protocol_version()
+ */
+CASS_EXPORT CassError
+cass_cluster_set_compression(CassCluster* cluster,
+                             CassCompressionType compression);
 
 /**
  * Sets a callback for handling host state changes in the cluster.
@@ -9563,6 +9599,7 @@ cass_error_result_code(const CassErrorResult* error_result);
  *   <li>CASS_ERROR_SERVER_READ_FAILURE</li>
  *   <li>CASS_ERROR_SERVER_WRITE_FAILURE</li>
  *   <li>CASS_ERROR_SERVER_UNAVAILABLE</li>
+ *   <li>CASS_ERROR_SERVER_CAS_WRITE_UNKNOWN</li>
  * </ul>
  *
  * @public @memberof CassErrorResult
@@ -9585,6 +9622,7 @@ cass_error_result_consistency(const CassErrorResult* error_result);
  *   <li>CASS_ERROR_SERVER_READ_FAILURE</li>
  *   <li>CASS_ERROR_SERVER_WRITE_FAILURE</li>
  *   <li>CASS_ERROR_SERVER_UNAVAILABLE</li>
+ *   <li>CASS_ERROR_SERVER_CAS_WRITE_UNKNOWN</li>
  * </ul>
  *
  * @public @memberof CassErrorResult
@@ -9608,6 +9646,7 @@ cass_error_result_responses_received(const CassErrorResult* error_result);
  *   <li>CASS_ERROR_SERVER_READ_FAILURE</li>
  *   <li>CASS_ERROR_SERVER_WRITE_FAILURE</li>
  *   <li>CASS_ERROR_SERVER_UNAVAILABLE</li>
+ *   <li>CASS_ERROR_SERVER_CAS_WRITE_UNKNOWN</li>
  * </ul>
  *
  * @public @memberof CassErrorResult

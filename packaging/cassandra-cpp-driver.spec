@@ -63,6 +63,7 @@ sed -e "s#@prefix@#%{_prefix}#g" \
     -e "s#@libdir@#%{_libdir}#g" \
     -e "s#@includedir@#%{_includedir}#g" \
     -e "s#@version@#%{version}#g" \
+    -e "s#@lz4_libs@##g" \
     %SOURCE2 > %{buildroot}/%{_libdir}/pkgconfig/cassandra_static.pc
 
 %clean

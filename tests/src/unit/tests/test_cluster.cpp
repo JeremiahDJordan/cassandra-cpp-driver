@@ -323,6 +323,42 @@ public:
     String local_dc_;
   };
 
+  /**
+   * Refuses protocol v5 like Cassandra 3.11.
+   */
+  class BetaProtocolError : public mockssandra::Action {
+  public:
+    virtual void on_run(mockssandra::Request* request) const {
+      if (request->version() == CASS_PROTOCOL_VERSION_V5) {
+        request->error(mockssandra::ERROR_PROTOCOL_ERROR,
+                       "Beta version of the protocol used (5/v5-beta), but USE_BETA flag is unset");
+      } else {
+        run_next(request);
+      }
+    }
+  };
+
+  void check_protocol_v5_negotiation(const mockssandra::RequestHandler* request_handler,
+                                     ProtocolVersion expected) {
+    mockssandra::SimpleCluster cluster(request_handler, 2);
+    ASSERT_EQ(cluster.start_all(), 0);
+
+    AddressVec contact_points;
+    contact_points.push_back(Address("127.0.0.1", 9042));
+
+    Future::Ptr connect_future(new Future());
+    ClusterConnector::Ptr connector(
+        new ClusterConnector(contact_points, ProtocolVersion(CASS_PROTOCOL_VERSION_V5),
+                             bind_callback(on_connection_connected, connect_future.get())));
+
+    connector->connect(event_loop());
+
+    ASSERT_TRUE(connect_future->wait_for(WAIT_FOR_TIME));
+    EXPECT_FALSE(connect_future->error());
+
+    EXPECT_EQ(connector->protocol_version(), expected);
+  }
+
   static void on_connection_connected(ClusterConnector* connector, Future* future) {
     if (connector->is_ok()) {
       future->set();
@@ -715,6 +751,51 @@ TEST_F(ClusterUnitTest, ProtocolNegotiation) {
   EXPECT_FALSE(connect_future->error());
 
   EXPECT_EQ(connector->protocol_version(), PROTOCOL_VERSION - 1);
+}
+
+TEST_F(ClusterUnitTest, ProtocolV5) {
+  mockssandra::SimpleRequestHandlerBuilder builder;
+  builder.on(mockssandra::OPCODE_QUERY)
+      .system_local_dse() // Release version 4.0.0
+      .system_peers_dse()
+      .empty_rows_result(1);
+  check_protocol_v5_negotiation(builder.build(), ProtocolVersion(CASS_PROTOCOL_VERSION_V5));
+}
+
+TEST_F(ClusterUnitTest, ProtocolV5WithUnknownPeerVersion) {
+  const Address peer("127.0.0.2", 9042);
+  mockssandra::Matches matches;
+  matches.push_back(mockssandra::Match(
+      SELECT_PEERS,
+      mockssandra::ResultSet::Builder("system", "peers")
+          .column("peer", mockssandra::Type::inet())
+          .column("data_center", mockssandra::Type::text())
+          .column("rack", mockssandra::Type::text())
+          .column("rpc_address", mockssandra::Type::inet())
+          .row(mockssandra::Row::Builder().inet(peer).text("dc1").text("rack1").inet(peer).build())
+          .build()));
+
+  mockssandra::SimpleRequestHandlerBuilder builder;
+  builder.on(mockssandra::OPCODE_QUERY)
+      .match_query(matches)
+      .system_local_dse() // Release version 4.0.0
+      .empty_rows_result(1);
+  check_protocol_v5_negotiation(builder.build(), ProtocolVersion(CASS_PROTOCOL_VERSION_V5));
+}
+
+TEST_F(ClusterUnitTest, ProtocolV5NotSupportedByPeer) {
+  mockssandra::SimpleRequestHandlerBuilder builder;
+  builder.on(mockssandra::OPCODE_QUERY)
+      .system_local_dse() // Release version 4.0.0
+      .system_peers()     // Release version 3.11.4
+      .empty_rows_result(1);
+  check_protocol_v5_negotiation(builder.build(), ProtocolVersion(CASS_PROTOCOL_VERSION_V4));
+}
+
+TEST_F(ClusterUnitTest, ProtocolV5NotSupportedByContactPoint) {
+  mockssandra::SimpleRequestHandlerBuilder builder;
+  builder.on(mockssandra::OPCODE_OPTIONS).execute(new BetaProtocolError()).supported();
+  check_protocol_v5_negotiation(builder.build(), ProtocolVersion(CASS_PROTOCOL_VERSION_V4));
 }
 
 TEST_F(ClusterUnitTest, NoSupportedProtocols) {

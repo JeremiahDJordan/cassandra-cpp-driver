@@ -116,6 +116,7 @@ set(HAVE_STD_ATOMIC ${CASS_USE_STD_ATOMIC})
 set(HAVE_KERBEROS ${CASS_USE_KERBEROS})
 set(HAVE_OPENSSL ${CASS_USE_OPENSSL})
 set(HAVE_ZLIB ${CASS_USE_ZLIB})
+set(HAVE_LZ4 ${CASS_USE_LZ4})
 
 # Generate the driver_config.hpp file
 configure_file(
@@ -290,6 +291,9 @@ if(CASS_BUILD_STATIC)
   if(CASS_INSTALL_PKG_CONFIG)
     if(NOT WIN32)
       if(PKG_CONFIG_FOUND)
+        if(CASS_USE_LZ4)
+          set(lz4_libs " -llz4")
+        endif()
         configure_file("${PROJECT_SOURCE_DIR}/packaging/cassandra_static.pc.in" "cassandra_static.pc" @ONLY)
         install(FILES "${CMAKE_CURRENT_BINARY_DIR}/cassandra_static.pc"
           DESTINATION "${CMAKE_INSTALL_LIBDIR}/pkgconfig")

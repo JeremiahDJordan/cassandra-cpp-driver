@@ -195,9 +195,11 @@ public:
 
   void add_attempted_address(const Address& address, Protected);
 
+  PreparedMetadata::Entry::Ptr prepared_metadata(const String& prepared_id, Protected) const;
+
   void notify_result_metadata_changed(const String& prepared_id, const String& query,
                                       const String& keyspace, const String& result_metadata_id,
-                                      const ResultResponse::ConstPtr& result_response, Protected);
+                                      const ResultMetadata::Ptr& result_metadata, Protected);
 
   void notify_keyspace_changed(const String& keyspace, const Host::Ptr& current_host,
                                const Response::Ptr& response);
@@ -264,6 +266,8 @@ public:
 
   virtual void on_prepared_metadata_changed(const String& id,
                                             const PreparedMetadata::Entry::Ptr& entry) = 0;
+
+  virtual PreparedMetadata::Entry::Ptr prepared_metadata(const String& id) const = 0;
 };
 
 class RequestListener : public PreparedMetadataListener {
@@ -302,7 +306,8 @@ public:
   const Host::Ptr& current_host() const { return current_host_; }
   void next_host() { current_host_ = request_handler_->next_host(RequestHandler::Protected()); }
 
-  void notify_result_metadata_changed(const Request* request, ResultResponse* result_response);
+  void notify_result_metadata_changed(const Connection* connection, const String& prepared_keyspace,
+                                      const Request* request, ResultResponse* result_response);
   void notify_prepared_id_mismatch(const String& expected_id, const String& received_id);
 
   virtual void on_retry_current_host();

@@ -19,6 +19,7 @@
 #include "cluster_config.hpp"
 #include "cassandra.h"
 #include "dc_aware_policy.hpp"
+#include "driver_config.hpp"
 #include "string.hpp"
 
 using namespace datastax;
@@ -157,4 +158,17 @@ TEST_F(ClusterConfigUnitTest, SetLoadBalanceDcAwareWithEmptyLocalDc) {
   EXPECT_EQ(dc_policy->local_dc(), String());
   EXPECT_EQ(dc_policy->used_hosts_per_remote_dc(), 2u);
   EXPECT_FALSE(dc_policy->skip_remote_dcs_for_local_cl());
+}
+
+TEST_F(ClusterConfigUnitTest, SetCompression) {
+  EXPECT_EQ(CASS_COMPRESSION_NONE, cluster_->config().compression());
+#if defined(HAVE_LZ4)
+  EXPECT_EQ(CASS_OK, cass_cluster_set_compression(cluster_, CASS_COMPRESSION_LZ4));
+  EXPECT_EQ(CASS_COMPRESSION_LZ4, cluster_->config().compression());
+#else
+  EXPECT_EQ(CASS_ERROR_LIB_NOT_IMPLEMENTED,
+            cass_cluster_set_compression(cluster_, CASS_COMPRESSION_LZ4));
+#endif
+  EXPECT_EQ(CASS_OK, cass_cluster_set_compression(cluster_, CASS_COMPRESSION_NONE));
+  EXPECT_EQ(CASS_COMPRESSION_NONE, cluster_->config().compression());
 }

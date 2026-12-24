@@ -21,6 +21,7 @@ The C/C++ driver depends on the following software:
 * Kerberos v5 ([Heimdal] or [MIT]) \*
 * [OpenSSL] v3.x+ \*\*
 * [zlib] v1.x \*\*\*
+* [LZ4] v1.7+ \*\*\*\*
 
 __\*__ Use the `CASS_USE_KERBEROS` CMake option to enable/disable Kerberos
        support. Enabling this option will enable Kerberos authentication
@@ -33,6 +34,11 @@ __\*\*__ Use the `CASS_USE_OPENSSL` CMake option to enable/disable OpenSSL
 __\*\*\*__ Use the `CASS_USE_ZLIB` CMake option to enable/disable zlib support.
            Disabling this option will disable DataStax Astra support
            within the driver; defaults to `On`.
+
+__\*\*\*\*__ Use the `CASS_USE_LZ4` CMake option to enable/disable LZ4 support.
+             Enabling this option will add support for compression to the
+             driver; defaults to `Off`. An application also has to enable
+             compression with `cass_cluster_set_compression()`.
 
 ### A Brief Note on OpenSSL 3.x
 
@@ -118,6 +124,20 @@ yum install zlib-devel
 
 ```bash
 apt-get install zlib1g-dev
+```
+
+#### LZ4
+
+##### Rocky (Yum)
+
+```bash
+yum install lz4-devel
+```
+
+##### Ubuntu (APT)
+
+```bash
+apt-get install liblz4-dev
 ```
 
 ### Building and installing the C/C++ driver
@@ -221,6 +241,12 @@ brew link --force openssl
 brew install zlib
 ```
 
+##### LZ4
+
+```bash
+brew install lz4
+```
+
 ### Windows
 
 The driver is known to build with Visual Studio 2013, 2015, 2017, and 2019.
@@ -308,5 +334,6 @@ cmake -G "Visual Studio 16 2019" -A x64 -DCASS_BUILD_UNIT_TESTS=On ..
 [MIT]: https://web.mit.edu/kerberos
 [OpenSSL]: https://www.openssl.org
 [zlib]: https://www.zlib.net
+[LZ4]: https://lz4.org
 [1.1.1 release]: https://github.com/openssl/openssl/wiki/TLS1.3
 [PR 591]: https://github.com/apache/cassandra-cpp-driver/pull/591

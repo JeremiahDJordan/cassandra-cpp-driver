@@ -21,9 +21,9 @@
 #include "buffer.hpp"
 #include "constants.hpp"
 #include "list.hpp"
+#include "read_buffer_cache.hpp"
 #include "scoped_ptr.hpp"
 #include "ssl.hpp"
-#include "stack.hpp"
 #include "tcp_connector.hpp"
 #include "timer.hpp"
 
@@ -144,7 +144,14 @@ public:
  */
 class SocketHandler : public SocketHandlerBase {
 public:
-  ~SocketHandler();
+  /**
+   * Constructor
+   *
+   * @param read_buffers Optional read buffer cache shared across sockets on the
+   * same event loop. If NULL, the handler uses its own cache.
+   */
+  explicit SocketHandler(ReadBufferCache* read_buffers = NULL)
+      : read_buffers_(read_buffers ? read_buffers : &own_read_buffers_) {}
 
   virtual SocketWriteBase* new_pending_write(Socket* socket);
   virtual void alloc_buffer(size_t suggested_size, uv_buf_t* buf);
@@ -157,7 +164,8 @@ public:
   void free_buffer(const uv_buf_t* buf);
 
 private:
-  Stack<uv_buf_t> buffer_reuse_list_;
+  ReadBufferCache own_read_buffers_;
+  ReadBufferCache* read_buffers_;
 };
 
 /**
@@ -224,6 +232,7 @@ public:
    */
   void clear() {
     buffers_.clear();
+    message_sizes_.clear();
     requests_.clear();
     is_flushed_ = false;
   }
@@ -250,6 +259,8 @@ protected:
   static void on_write(uv_write_t* req, int status);
   void handle_write(uv_write_t* req, int status);
 
+  void maybe_encode_segments();
+
   typedef Vector<SocketRequest*> RequestVec;
 
   Socket* socket_;
@@ -258,6 +269,7 @@ protected:
   // Socket's handler generation when this write was created, to avoid reuse under a new handler.
   size_t handler_generation_;
   BufferVec buffers_;
+  Vector<size_t> message_sizes_; // Only used for segments
   RequestVec requests_;
 };
 
@@ -323,6 +335,19 @@ public:
   size_t flush();
 
   /**
+   * Write all following requests in segments (protocol v5). There must be no requests that haven't
+   * been flushed.
+   *
+   * @param use_lz4 true to compress the segments.
+   */
+  void start_segments(bool use_lz4) {
+    uses_segments_ = true;
+    uses_lz4_ = use_lz4;
+  }
+
+  bool uses_lz4() const { return uses_lz4_; }
+
+  /**
    * Determine if the socket is closing.
    *
    * @return Returns true if closing.
@@ -374,6 +399,8 @@ private:
   SocketWriteBase::List pending_writes_;
   SocketWriteVec free_writes_;
 
+  bool uses_segments_;
+  bool uses_lz4_;
   bool is_defunct_;
   size_t max_reusable_write_objects_;
 

@@ -309,8 +309,6 @@ public:
     };
   };
 
-  PoolUnitTest() { loop()->data = NULL; }
-
   HostMap hosts(size_t num_nodes = NUM_NODES) const {
     mockssandra::Ipv4AddressGenerator generator;
     HostMap hosts;

@@ -17,13 +17,11 @@
 #include "socket.hpp"
 
 #include "logger.hpp"
+#include "segment.hpp"
 
 #define SSL_READ_SIZE 8192
 #define SSL_WRITE_SIZE 8192
 #define SSL_ENCRYPTED_BUFS_COUNT 16
-
-#define MAX_BUFFER_REUSE_NO 8
-#define BUFFER_REUSE_SIZE 64 * 1024
 
 using namespace datastax::internal;
 using namespace datastax::internal::core;
@@ -44,6 +42,8 @@ public:
 size_t SocketWrite::flush() {
   size_t total = 0;
   if (!is_flushed_ && !buffers_.empty()) {
+    maybe_encode_segments();
+
     UvBufVec bufs;
 
     bufs.reserve(buffers_.size());
@@ -60,39 +60,15 @@ size_t SocketWrite::flush() {
   return total;
 }
 
-SocketHandler::~SocketHandler() {
-  while (!buffer_reuse_list_.empty()) {
-    uv_buf_t buf = buffer_reuse_list_.top();
-    Memory::free(buf.base);
-    buffer_reuse_list_.pop();
-  }
-}
-
 SocketWriteBase* SocketHandler::new_pending_write(Socket* socket) {
   return new SocketWrite(socket);
 }
 
 void SocketHandler::alloc_buffer(size_t suggested_size, uv_buf_t* buf) {
-  if (suggested_size <= BUFFER_REUSE_SIZE) {
-    if (!buffer_reuse_list_.empty()) {
-      *buf = buffer_reuse_list_.top();
-      buffer_reuse_list_.pop();
-    } else {
-      *buf = uv_buf_init(reinterpret_cast<char*>(Memory::malloc(BUFFER_REUSE_SIZE)),
-                         BUFFER_REUSE_SIZE);
-    }
-  } else {
-    *buf = uv_buf_init(reinterpret_cast<char*>(Memory::malloc(suggested_size)), suggested_size);
-  }
+  read_buffers_->alloc_buffer(suggested_size, buf);
 }
 
-void SocketHandler::free_buffer(const uv_buf_t* buf) {
-  if (buf->len == BUFFER_REUSE_SIZE && buffer_reuse_list_.size() < MAX_BUFFER_REUSE_NO) {
-    buffer_reuse_list_.push(*buf);
-    return;
-  }
-  Memory::free(buf->base);
-}
+void SocketHandler::free_buffer(const uv_buf_t* buf) { read_buffers_->free_buffer(buf); }
 
 /**
  * A SSL socket write handler.
@@ -119,6 +95,8 @@ private:
 size_t SslSocketWrite::flush() {
   size_t total = 0;
   if (!is_flushed_ && !buffers_.empty()) {
+    maybe_encode_segments();
+
     rb::RingBuffer::Position prev_pos = ssl_session_->outgoing().write_position();
 
     encrypt();
@@ -248,8 +226,18 @@ int32_t SocketWriteBase::write(SocketRequest* request) {
   }
 
   requests_.push_back(request);
+  if (socket_->uses_segments_) message_sizes_.push_back(request_size);
 
   return request_size;
+}
+
+void SocketWriteBase::maybe_encode_segments() {
+  if (!socket_->uses_segments_) return;
+
+  assert(message_sizes_.size() == requests_.size());
+  BufferVec segments;
+  encode_segments(buffers_, message_sizes_, socket_->uses_lz4_, &segments);
+  buffers_.swap(segments);
 }
 
 void SocketWriteBase::on_write(uv_write_t* req, int status) {
@@ -289,6 +277,8 @@ void SocketWriteBase::handle_write(uv_write_t* req, int status) {
 
 Socket::Socket(const Address& address, size_t max_reusable_write_objects)
     : handler_generation_(0)
+    , uses_segments_(false)
+    , uses_lz4_(false)
     , is_defunct_(false)
     , max_reusable_write_objects_(max_reusable_write_objects)
     , address_(address) {

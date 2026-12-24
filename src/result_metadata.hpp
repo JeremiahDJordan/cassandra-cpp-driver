@@ -52,6 +52,9 @@ public:
 
   void add(const ColumnDefinition& meta);
 
+  // A copy that doesn't keep the buffer of the response in memory
+  Ptr copy() const;
+
 private:
   CaseInsensitiveHashTable<ColumnDefinition> defs_;
   RefBuffer::Ptr buffer_;

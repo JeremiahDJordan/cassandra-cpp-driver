@@ -54,7 +54,7 @@ void RequestCallback::notify_write(Connection* connection, int stream) {
 bool RequestCallback::skip_metadata() const {
   // Skip the metadata if this an execute request and we have an entry cached
   return request()->opcode() == CQL_OPCODE_EXECUTE && prepared_metadata_entry() &&
-         prepared_metadata_entry()->result()->result_metadata();
+         prepared_metadata_entry()->result_metadata();
 }
 
 int32_t RequestCallback::encode(BufferVec* bufs) {
@@ -70,10 +70,6 @@ int32_t RequestCallback::encode(BufferVec* bufs) {
   const Request* req = request();
   int flags = req->flags();
   int32_t length = 0;
-
-  if (version.is_beta()) {
-    flags |= CASS_FLAG_BETA;
-  }
 
   if (version >= CASS_PROTOCOL_VERSION_V4 && req->has_custom_payload()) {
     flags |= CASS_FLAG_CUSTOM_PAYLOAD;

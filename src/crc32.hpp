@@ -16,24 +16,22 @@
   limitations under the License.
 */
 
-#ifndef DATASTAX_INTERNAL_STACK_HPP
-#define DATASTAX_INTERNAL_STACK_HPP
+#ifndef DATASTAX_INTERNAL_CRC32_HPP
+#define DATASTAX_INTERNAL_CRC32_HPP
 
-#include "deque.hpp"
-
-#include <stack>
+#include <uv.h>
 
 namespace datastax { namespace internal {
 
-template <class T, class Container = Deque<T> >
-class Stack : public std::stack<T, Container> {
-public:
-  explicit Stack(const Container& container = Container())
-      : std::stack<T, Container>(container) {}
-
-  Stack(const Stack& other)
-      : std::stack<T, Container>(other) {}
-};
+/**
+ * Update a CRC-32 checksum (IEEE 802.3) with more data.
+ *
+ * @param crc The checksum of the previous data. 0 if there is none.
+ * @param data
+ * @param size
+ * @return The checksum of the previous data followed by the new data.
+ */
+uint32_t update_crc32(uint32_t crc, const char* data, size_t size);
 
 }} // namespace datastax::internal
 

@@ -69,7 +69,8 @@ private:
 
 class PrepareCallback : public SimpleRequestCallback {
 public:
-  PrepareCallback(const String& query, const String& id, RequestExecution* request_execution);
+  PrepareCallback(const String& query, const String& keyspace, const String& id,
+                  RequestExecution* request_execution, const Connection* connection);
 
 private:
   class PrepareRequest : public core::PrepareRequest {
@@ -88,15 +89,16 @@ private:
 
 private:
   RequestExecution::Ptr request_execution_;
+  const Connection* connection_;
   String id_;
 };
 
-PrepareCallback::PrepareCallback(const String& query, const String& id,
-                                 RequestExecution* request_execution)
-    : SimpleRequestCallback(
-          Request::ConstPtr(new PrepareRequest(query, request_execution->request()->keyspace(),
-                                               request_execution->request_timeout_ms())))
+PrepareCallback::PrepareCallback(const String& query, const String& keyspace, const String& id,
+                                 RequestExecution* request_execution, const Connection* connection)
+    : SimpleRequestCallback(Request::ConstPtr(
+          new PrepareRequest(query, keyspace, request_execution->request_timeout_ms())))
     , request_execution_(request_execution)
+    , connection_(connection)
     , id_(id) {}
 
 void PrepareCallback::on_internal_set(ResponseMessage* response) {
@@ -108,7 +110,8 @@ void PrepareCallback::on_internal_set(ResponseMessage* response) {
         if (id_ != result_id) {
           request_execution_->notify_prepared_id_mismatch(id_, result_id);
         } else {
-          request_execution_->notify_result_metadata_changed(request(), result);
+          request_execution_->notify_result_metadata_changed(connection_, request()->keyspace(),
+                                                             request(), result);
           request_execution_->on_retry_current_host();
         }
       } else {
@@ -133,6 +136,10 @@ class NopRequestListener : public RequestListener {
 public:
   virtual void on_prepared_metadata_changed(const String& id,
                                             const PreparedMetadata::Entry::Ptr& entry) {}
+
+  virtual PreparedMetadata::Entry::Ptr prepared_metadata(const String& id) const {
+    return PreparedMetadata::Entry::Ptr();
+  }
 
   virtual void on_keyspace_changed(const String& keyspace, KeyspaceChangedResponse response) {}
 
@@ -243,13 +250,18 @@ void RequestHandler::add_attempted_address(const Address& address, Protected) {
   future_->add_attempted_address(address);
 }
 
+PreparedMetadata::Entry::Ptr RequestHandler::prepared_metadata(const String& prepared_id,
+                                                               Protected) const {
+  return listener_->prepared_metadata(prepared_id);
+}
+
 void RequestHandler::notify_result_metadata_changed(const String& prepared_id, const String& query,
                                                     const String& keyspace,
                                                     const String& result_metadata_id,
-                                                    const ResultResponse::ConstPtr& result_response,
+                                                    const ResultMetadata::Ptr& result_metadata,
                                                     Protected) {
   PreparedMetadata::Entry::Ptr entry(
-      new PreparedMetadata::Entry(query, keyspace, result_metadata_id, result_response));
+      new PreparedMetadata::Entry(query, keyspace, result_metadata_id, result_metadata));
   listener_->on_prepared_metadata_changed(prepared_id, entry);
 }
 
@@ -483,30 +495,32 @@ void RequestExecution::on_error(CassError code, const String& message) {
   set_error(code, message);
 }
 
-void RequestExecution::notify_result_metadata_changed(const Request* request,
+void RequestExecution::notify_result_metadata_changed(const Connection* connection,
+                                                      const String& prepared_keyspace,
+                                                      const Request* request,
                                                       ResultResponse* result_response) {
-  // Attempt to use the per-query keyspace first (v5+/DSEv2+ only) then
-  // the keyspace in the result metadata.
-  String keyspace;
-  if (result_response->protocol_version().supports_set_keyspace() && !request->keyspace().empty()) {
-    keyspace = request->keyspace();
-  } else {
+  // Statements are prepared again in their original keyspace (v5+/DSEv2+ only) because the prepared
+  // ID can depend on it. Older protocols use the keyspace in the result metadata, which a query
+  // without parameters and result columns doesn't have, or the keyspace of the connection.
+  String keyspace(prepared_keyspace);
+  if (!result_response->protocol_version().supports_set_keyspace()) {
     keyspace = result_response->quoted_keyspace();
+    if (keyspace.empty()) keyspace = connection->keyspace();
   }
 
   if (request->opcode() == CQL_OPCODE_EXECUTE && result_response->kind() == CASS_RESULT_KIND_ROWS) {
     const ExecuteRequest* execute = static_cast<const ExecuteRequest*>(request);
     request_handler_->notify_result_metadata_changed(
         execute->prepared()->id(), execute->prepared()->query(), keyspace,
-        result_response->new_metadata_id().to_string(), ResultResponse::ConstPtr(result_response),
+        result_response->new_metadata_id().to_string(), result_response->metadata()->copy(),
         RequestHandler::Protected());
   } else if (request->opcode() == CQL_OPCODE_PREPARE &&
              result_response->kind() == CASS_RESULT_KIND_PREPARED) {
     const PrepareRequest* prepare = static_cast<const PrepareRequest*>(request);
     request_handler_->notify_result_metadata_changed(
         result_response->prepared_id().to_string(), prepare->query(), keyspace,
-        result_response->result_metadata_id().to_string(),
-        ResultResponse::ConstPtr(result_response), RequestHandler::Protected());
+        result_response->result_metadata_id().to_string(), result_response->result_metadata(),
+        RequestHandler::Protected());
   } else {
     assert(false && "Invalid response type for a result metadata change");
   }
@@ -540,9 +554,14 @@ void RequestExecution::on_result_response(Connection* connection, ResponseMessag
                      "Expected metadata but no metadata in response (see CASSANDRA-8054)");
             return;
           }
-          result->set_metadata(prepared_metadata_entry()->result()->result_metadata());
+          result->set_metadata(prepared_metadata_entry()->result_metadata());
         } else if (result->metadata_changed()) {
-          notify_result_metadata_changed(request(), result);
+          const ExecuteRequest* execute = static_cast<const ExecuteRequest*>(request());
+          notify_result_metadata_changed(connection,
+                                         prepared_metadata_entry()
+                                             ? prepared_metadata_entry()->keyspace()
+                                             : execute->prepared()->keyspace(),
+                                         request(), result);
         }
       }
 
@@ -566,7 +585,10 @@ void RequestExecution::on_result_response(Connection* connection, ResponseMessag
       break;
 
     case CASS_RESULT_KIND_PREPARED:
-      notify_result_metadata_changed(request(), result);
+      // Without a per-query keyspace, a statement is prepared in the keyspace of the connection
+      result->set_prepared_keyspace(
+          !request()->keyspace().empty() ? request()->keyspace() : connection->unquoted_keyspace());
+      notify_result_metadata_changed(connection, result->prepared_keyspace(), request(), result);
       if (!request_handler_->prepare_all(current_host(), response->response_body())) {
         set_response(response->response_body());
       }
@@ -668,13 +690,15 @@ void RequestExecution::on_error_unprepared(Connection* connection, ErrorResponse
             error->message().to_string().c_str());
 
   String query;
+  String keyspace;
   String id = error->prepared_id().to_string();
   if (request()->opcode() == CQL_OPCODE_EXECUTE) {
     const ExecuteRequest* execute = static_cast<const ExecuteRequest*>(request());
     query = execute->prepared()->query();
+    keyspace = execute->prepared()->keyspace();
   } else if (request()->opcode() == CQL_OPCODE_BATCH) {
     const BatchRequest* batch = static_cast<const BatchRequest*>(request());
-    if (!batch->find_prepared_query(id, &query)) {
+    if (!batch->find_prepared_query(id, &query, &keyspace)) {
       set_error(CASS_ERROR_LIB_UNEXPECTED_RESPONSE,
                 "Unable to find prepared statement in batch statement");
       return;
@@ -686,7 +710,11 @@ void RequestExecution::on_error_unprepared(Connection* connection, ErrorResponse
     return;
   }
 
-  RequestCallback::Ptr callback(new PrepareCallback(query, id, this));
+  PreparedMetadata::Entry::Ptr entry(
+      request_handler_->prepared_metadata(id, RequestHandler::Protected()));
+  if (entry) keyspace = entry->keyspace();
+
+  RequestCallback::Ptr callback(new PrepareCallback(query, keyspace, id, this, connection));
   if (connection->write_and_flush(callback) < 0) {
     // Try to prepare on the same host but on a different connection
     retry_current_host();

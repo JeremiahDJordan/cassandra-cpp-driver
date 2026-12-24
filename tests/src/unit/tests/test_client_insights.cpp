@@ -19,6 +19,7 @@
 #include "unit.hpp"
 
 #include "client_insights.hpp"
+#include "driver_config.hpp"
 #include "driver_info.hpp"
 #include "get_time.hpp"
 #include "query_request.hpp"
@@ -101,7 +102,8 @@ public:
     Unit::TearDown();
   }
 
-  const mockssandra::RequestHandler* simple_dse_with_rpc_call(unsigned expected_payload_count = 1) {
+  const mockssandra::RequestHandler* simple_dse_with_rpc_call(unsigned expected_payload_count = 1,
+                                                              bool supports_lz4 = false) {
     rpc_payload_latch_.reset(new RpcPayloadLatch(expected_payload_count));
 
     mockssandra::SimpleRequestHandlerBuilder builder;
@@ -113,6 +115,7 @@ public:
         .is_query("wait")
         .then(mockssandra::Action::Builder().wait(2000).void_result()) // Allow queries to build up
         .void_result();
+    if (supports_lz4) builder.on(mockssandra::OPCODE_OPTIONS).supported_lz4("LZ4");
 
     return builder.build();
   }
@@ -125,6 +128,21 @@ public:
         << "Timed out waiting for session to connect";
     ASSERT_FALSE(connect_future->error()) << cass_error_desc(connect_future->error()->code) << ": "
                                           << connect_future->error()->message;
+  }
+
+  void check_compression(bool supports_lz4, const String& expected) {
+    mockssandra::SimpleCluster cluster(simple_dse_with_rpc_call(1, supports_lz4));
+    ASSERT_EQ(cluster.start_all(), 0);
+
+    config_.set_protocol_version(CASS_PROTOCOL_VERSION_V5);
+    config_.set_compression(CASS_COMPRESSION_LZ4);
+    connect();
+
+    json::Document document;
+    document.Parse(startup_message().c_str());
+    ASSERT_TRUE(document.IsObject());
+    ASSERT_EQ(document["data"]["protocolVersion"].GetInt(), CASS_PROTOCOL_VERSION_V5);
+    EXPECT_STREQ(expected.c_str(), document["data"]["compression"].GetString());
   }
 
   String startup_message(uint64_t wait_time_sec = WAIT_FOR_TIME) const {
@@ -190,6 +208,12 @@ TEST_F(ClientInsightsUnitTest, StartupMetadata) {
     ASSERT_STREQ("C/C++", value["language"].GetString());
   }
 }
+
+#if defined(HAVE_LZ4)
+TEST_F(ClientInsightsUnitTest, Compression) { check_compression(true, "LZ4"); }
+#endif
+
+TEST_F(ClientInsightsUnitTest, CompressionNotSupported) { check_compression(false, "NONE"); }
 
 TEST_F(ClientInsightsUnitTest, StartupData) {
   mockssandra::SimpleCluster cluster(simple_dse_with_rpc_call(), 1,
@@ -362,7 +386,7 @@ TEST_F(ClientInsightsUnitTest, StartupData) {
   }
   { // compression
     ASSERT_TRUE(data.HasMember("compression"));
-    ASSERT_STREQ("NONE", data["compression"].GetString()); // TODO: Update once compression is added
+    ASSERT_STREQ("NONE", data["compression"].GetString());
   }
   { // reconnection policy
     ASSERT_TRUE(data.HasMember("reconnectionPolicy"));
@@ -400,7 +424,7 @@ TEST_F(ClientInsightsUnitTest, StartupData) {
     ASSERT_TRUE(configuration.HasMember("protocolVersion"));
     ASSERT_EQ(config_.protocol_version().value(), configuration["protocolVersion"].GetInt());
     ASSERT_TRUE(configuration.HasMember("useBetaProtocol"));
-    ASSERT_EQ(config_.use_beta_protocol_version(), configuration["useBetaProtocol"].GetBool());
+    ASSERT_FALSE(configuration["useBetaProtocol"].GetBool());
     ASSERT_TRUE(configuration.HasMember("threadCountIo"));
     ASSERT_EQ(config_.thread_count_io(), configuration["threadCountIo"].GetUint());
     ASSERT_TRUE(configuration.HasMember("queueSizeIo"));
