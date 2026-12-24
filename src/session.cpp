@@ -509,6 +509,10 @@ void Session::on_prepared_metadata_changed(const String& id,
   cluster()->prepared(id, entry);
 }
 
+PreparedMetadata::Entry::Ptr Session::prepared_metadata(const String& id) const {
+  return cluster()->prepared(id);
+}
+
 void Session::on_close(RequestProcessor* processor) {
   // Requires a lock because the close callback is called from several
   // different request processor threads.

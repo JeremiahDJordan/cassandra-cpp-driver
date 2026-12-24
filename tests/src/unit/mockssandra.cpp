@@ -2001,6 +2001,7 @@ const RequestHandler* RequestHandler::Builder::build() {
   handler->actions_[OPCODE_QUERY].reset(actions_[OPCODE_QUERY].build());
   handler->actions_[OPCODE_PREPARE].reset(actions_[OPCODE_PREPARE].build());
   handler->actions_[OPCODE_EXECUTE].reset(actions_[OPCODE_EXECUTE].build());
+  handler->actions_[OPCODE_BATCH].reset(actions_[OPCODE_BATCH].build());
   handler->actions_[OPCODE_REGISTER].reset(actions_[OPCODE_REGISTER].build());
   handler->actions_[OPCODE_AUTH_RESPONSE].reset(actions_[OPCODE_AUTH_RESPONSE].build());
 

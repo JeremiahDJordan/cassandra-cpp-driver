@@ -187,6 +187,9 @@ public:
                                      const KeyspaceChangedHandler::Ptr& handler) {}
     virtual void on_prepared_metadata_changed(const String& id,
                                               const PreparedMetadata::Entry::Ptr& entry) {}
+    virtual PreparedMetadata::Entry::Ptr prepared_metadata(const String& id) const {
+      return PreparedMetadata::Entry::Ptr();
+    }
 
     virtual void on_close(RequestProcessor* processor) {
       if (close_future_) {
@@ -216,6 +219,9 @@ public:
                                      const KeyspaceChangedHandler::Ptr& handler) {}
     virtual void on_prepared_metadata_changed(const String& id,
                                               const PreparedMetadata::Entry::Ptr& entry) {}
+    virtual PreparedMetadata::Entry::Ptr prepared_metadata(const String& id) const {
+      return PreparedMetadata::Entry::Ptr();
+    }
     virtual void on_close(RequestProcessor* processor) {}
 
   private:

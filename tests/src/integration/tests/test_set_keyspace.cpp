@@ -258,6 +258,36 @@ CASSANDRA_INTEGRATION_TEST_F(SetKeyspaceTests, ReprepareWithSameKeyspace) {
 }
 
 /**
+ * Verify that a re-prepare (as a result of a UNPREPARED response) correctly
+ * prepares the statement with the original session keyspace after the session
+ * has changed its keyspace.
+ *
+ * @since 2.18
+ */
+CASSANDRA_INTEGRATION_TEST_F(SetKeyspaceTests, ReprepareWithDifferentSessionKeyspace) {
+  CHECK_FAILURE;
+  CHECK_PROTOCOL_VERSION(CASS_PROTOCOL_VERSION_V5);
+
+  Session session = default_cluster().connect(keyspace_name());
+
+  Prepared prepared = session.prepare(
+      format_string(CASSANDRA_KEY_VALUE_INSERT_FORMAT, table_name_.c_str(), "2", "22"));
+
+  session.execute("USE " + keyspace_name_other());
+
+  // The server removes the prepared statements of a table that's altered
+  session.execute(format_string("ALTER TABLE %s.%s ADD value2 int", keyspace_name().c_str(),
+                                table_name_.c_str()));
+
+  session.execute(prepared.bind());
+
+  Result result = session.execute(format_string("SELECT value FROM %s.%s WHERE key = 2",
+                                                keyspace_name().c_str(), table_name_.c_str()));
+  ASSERT_GT(result.row_count(), 0u);
+  EXPECT_EQ(22, result.first_row().column_by_name<Integer>("value").value());
+}
+
+/**
  * Verify that a prepared statement's keyspace is used when no session keyspace
  * is set.
  *
@@ -405,4 +435,43 @@ CASSANDRA_INTEGRATION_TEST_F(SetKeyspaceTests, BatchWithSameSessionKeyspace) {
   CHECK_PROTOCOL_VERSION(CASS_PROTOCOL_VERSION_V5);
 
   batch_query_with_keyspace(keyspace_name());
+}
+
+/**
+ * Verify that a re-prepare (as a result of a UNPREPARED response) for a batch
+ * correctly prepares each statement with its original keyspace.
+ *
+ * @since 2.18
+ */
+CASSANDRA_INTEGRATION_TEST_F(SetKeyspaceTests, BatchReprepareWithDifferentKeyspaces) {
+  CHECK_FAILURE;
+  CHECK_PROTOCOL_VERSION(CASS_PROTOCOL_VERSION_V5);
+
+  session_.execute(format_string(CASSANDRA_KEY_VALUE_QUALIFIED_TABLE_FORMAT,
+                                 keyspace_name_other().c_str(), table_name_.c_str(), "int", "int"));
+
+  Session session = default_cluster().connect();
+
+  Batch batch;
+  std::string keyspaces[] = { keyspace_name(), keyspace_name_other() };
+  for (int i = 0; i < 2; ++i) {
+    Statement statement(
+        format_string(CASSANDRA_KEY_VALUE_INSERT_FORMAT, table_name_.c_str(), "?", "22"), 1);
+    statement.set_keyspace(keyspaces[i]);
+    Statement bound = session.prepare_from_existing(statement).bind();
+    bound.bind<Integer>(0, Integer(2));
+    batch.add(bound);
+
+    // The server removes the prepared statements of a table that's altered
+    session.execute(format_string("ALTER TABLE %s.%s ADD value2 int", keyspaces[i].c_str(),
+                                  table_name_.c_str()));
+  }
+  session.execute(batch);
+
+  for (int i = 0; i < 2; ++i) {
+    Result result = session.execute(format_string("SELECT value FROM %s.%s WHERE key = 2",
+                                                  keyspaces[i].c_str(), table_name_.c_str()));
+    ASSERT_GT(result.row_count(), 0u);
+    EXPECT_EQ(22, result.first_row().column_by_name<Integer>("value").value());
+  }
 }
