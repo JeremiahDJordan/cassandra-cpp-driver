@@ -27,6 +27,10 @@ bool UserTypeFieldIterator::next() {
     return false;
   }
   current_ = next_++;
-  value_ = decoder_.decode_value(current_->type);
+  if (decoder_.remaining() > 0) {
+    value_ = decoder_.decode_value(current_->type);
+  } else { // A value can have fewer fields than its type, the others are null
+    value_ = Value(current_->type);
+  }
   return value_.is_valid();
 }
