@@ -16,6 +16,7 @@
 #include "execute_request.hpp"
 #include "md5.hpp"
 #include "prepared.hpp"
+#include "query_request.hpp"
 #include "session.hpp"
 #include "set.hpp"
 #include "uuids.hpp"
@@ -27,6 +28,7 @@ using datastax::internal::core::Config;
 using datastax::internal::core::ExecuteRequest;
 using datastax::internal::core::Future;
 using datastax::internal::core::Prepared;
+using datastax::internal::core::QueryRequest;
 using datastax::internal::core::ResponseFuture;
 using datastax::internal::core::ResultResponse;
 using datastax::internal::core::Session;
@@ -233,6 +235,84 @@ TEST_F(PreparedUnitTest, ReprepareOnUnpreparedNode) {
   EXPECT_TRUE(statements.contains_query(Address("127.0.0.2", 9042), PREPARED_QUERY));
 
   close(&session);
+}
+
+/**
+ * Prepares a statement with the result columns "a" and "b".
+ */
+class PrepareTwoColumns : public Action {
+public:
+  void on_run(Request* request) const {
+    String body;
+    encode_int32(RESULT_PREPARED, &body);
+    encode_string("id", &body);
+    encode_int32(0, &body); // Flags
+    encode_int32(0, &body); // Column count
+    encode_int32(0, &body); // Primary key count
+    encode_int32(RESULT_FLAG_GLOBAL_TABLESPEC, &body);
+    encode_int32(2, &body);
+    encode_string("ks", &body);
+    encode_string("test", &body);
+    encode_string("a", &body);
+    encode_int16(TYPE_INT, &body);
+    encode_string("b", &body);
+    encode_int16(TYPE_INT, &body);
+    request->write(OPCODE_RESULT, body);
+  }
+};
+
+/**
+ * Returns a row with one column and without metadata.
+ */
+class ExecuteOneColumn : public Action {
+public:
+  void on_run(Request* request) const {
+    String body;
+    encode_int32(RESULT_ROWS, &body);
+    encode_int32(RESULT_FLAG_NO_METADATA, &body);
+    encode_int32(1, &body); // Column count
+    encode_int32(1, &body); // Row count
+    encode_int32(4, &body);
+    encode_int32(7, &body);
+    request->write(OPCODE_RESULT, body);
+  }
+};
+
+/**
+ * Verify that only the execution fails if the statement was prepared before a column was dropped.
+ */
+TEST_F(PreparedUnitTest, ExecuteAfterColumnDropped) {
+  mockssandra::SimpleRequestHandlerBuilder builder;
+  builder.on(OPCODE_QUERY).system_local().system_peers().wait(500).empty_rows_result(1);
+  builder.on(OPCODE_PREPARE).execute(new PrepareTwoColumns());
+  builder.on(OPCODE_EXECUTE).execute(new ExecuteOneColumn());
+
+  mockssandra::SimpleCluster cluster(builder.build());
+  ASSERT_EQ(cluster.start_all(), 0);
+
+  Config config;
+  config.contact_points().push_back(Address("127.0.0.1", 9042));
+
+  Session session;
+  connect(config, &session);
+
+  Prepared::ConstPtr prepared = prepare(&session, PREPARED_QUERY);
+  ASSERT_TRUE(prepared);
+
+  // Waits for its response on the same connection
+  Future::Ptr query_future(session.execute(QueryRequest::ConstPtr(new QueryRequest("query"))));
+
+  Future::Ptr future(session.execute(ExecuteRequest::ConstPtr(new ExecuteRequest(prepared.get()))));
+  bool is_finished = future->wait_for(WAIT_FOR_TIME);
+  bool is_query_finished = query_future->wait_for(WAIT_FOR_TIME);
+  close(&session);
+
+  ASSERT_TRUE(is_finished);
+  ASSERT_TRUE(future->error());
+  EXPECT_EQ(CASS_ERROR_LIB_UNEXPECTED_RESPONSE, future->error()->code);
+
+  ASSERT_TRUE(is_query_finished);
+  EXPECT_FALSE(query_future->error()) << query_future->error()->message;
 }
 
 /**

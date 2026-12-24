@@ -30,6 +30,8 @@
 
 #define EMPTY_TYPE "org.apache.cassandra.db.marshal.EmptyType"
 
+#define MAX_TYPE_DEPTH 64
+
 namespace datastax { namespace internal { namespace core {
 
 class ParserBase {
@@ -81,7 +83,8 @@ protected:
 class DataTypeCqlNameParser {
 public:
   static DataType::ConstPtr parse(const String& type, SimpleDataTypeCache& cache,
-                                  KeyspaceMetadata* keyspace, bool is_frozen = false);
+                                  KeyspaceMetadata* keyspace, bool is_frozen = false,
+                                  int depth = 0);
 
 private:
   class Parser : public ParserBase {
@@ -141,7 +144,8 @@ public:
   static bool is_user_type(const String& type);
   static bool is_tuple_type(const String& type);
 
-  static DataType::ConstPtr parse_one(const String& type, SimpleDataTypeCache& cache);
+  static DataType::ConstPtr parse_one(const String& type, SimpleDataTypeCache& cache,
+                                      int depth = 0);
   static ParseResult::Ptr parse_with_composite(const String& type, SimpleDataTypeCache& cache);
 
 private:

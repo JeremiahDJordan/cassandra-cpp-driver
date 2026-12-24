@@ -67,7 +67,13 @@ bool from_hex(const String& hex, String* result) {
 }
 
 DataType::ConstPtr DataTypeCqlNameParser::parse(const String& type, SimpleDataTypeCache& cache,
-                                                KeyspaceMetadata* keyspace, bool is_frozen) {
+                                                KeyspaceMetadata* keyspace, bool is_frozen,
+                                                int depth) {
+  if (depth == MAX_TYPE_DEPTH) {
+    LOG_ERROR("Data type is nested more than %d levels", MAX_TYPE_DEPTH);
+    return DataType::NIL;
+  }
+
   Parser parser(type, 0);
   String type_name;
   Parser::TypeParamsVec params;
@@ -85,7 +91,8 @@ DataType::ConstPtr DataTypeCqlNameParser::parse(const String& type, SimpleDataTy
       LOG_ERROR("Expecting single parameter for list %s", type.c_str());
       return DataType::NIL;
     }
-    DataType::ConstPtr element_type = parse(params[0], cache, keyspace);
+    DataType::ConstPtr element_type = parse(params[0], cache, keyspace, false, depth + 1);
+    if (!element_type) return DataType::NIL;
     return CollectionType::list(element_type, is_frozen);
   }
 
@@ -95,7 +102,8 @@ DataType::ConstPtr DataTypeCqlNameParser::parse(const String& type, SimpleDataTy
       LOG_ERROR("Expecting single parameter for set %s", type.c_str());
       return DataType::NIL;
     }
-    DataType::ConstPtr element_type = parse(params[0], cache, keyspace);
+    DataType::ConstPtr element_type = parse(params[0], cache, keyspace, false, depth + 1);
+    if (!element_type) return DataType::NIL;
     return CollectionType::set(element_type, is_frozen);
   }
 
@@ -105,8 +113,9 @@ DataType::ConstPtr DataTypeCqlNameParser::parse(const String& type, SimpleDataTy
       LOG_ERROR("Expecting two parameters for set %s", type.c_str());
       return DataType::NIL;
     }
-    DataType::ConstPtr key_type = parse(params[0], cache, keyspace);
-    DataType::ConstPtr value_type = parse(params[1], cache, keyspace);
+    DataType::ConstPtr key_type = parse(params[0], cache, keyspace, false, depth + 1);
+    DataType::ConstPtr value_type = parse(params[1], cache, keyspace, false, depth + 1);
+    if (!key_type || !value_type) return DataType::NIL;
     return CollectionType::map(key_type, value_type, is_frozen);
   }
 
@@ -118,7 +127,9 @@ DataType::ConstPtr DataTypeCqlNameParser::parse(const String& type, SimpleDataTy
     }
     DataType::Vec types;
     for (Parser::TypeParamsVec::iterator i = params.begin(), end = params.end(); i != end; ++i) {
-      types.push_back(parse(*i, cache, keyspace));
+      DataType::ConstPtr data_type = parse(*i, cache, keyspace, false, depth + 1);
+      if (!data_type) return DataType::NIL;
+      types.push_back(data_type);
     }
     return DataType::ConstPtr(new TupleType(types, is_frozen));
   }
@@ -129,7 +140,8 @@ DataType::ConstPtr DataTypeCqlNameParser::parse(const String& type, SimpleDataTy
       LOG_ERROR("Expecting single parameter for frozen keyword %s", type.c_str());
       return DataType::NIL;
     }
-    return parse(params[0], cache, keyspace, true);
+    // Only counts as a level if it's repeated
+    return parse(params[0], cache, keyspace, true, is_frozen ? depth + 1 : depth);
   }
 
   if (type_name.empty()) {
@@ -282,7 +294,12 @@ bool DataTypeClassNameParser::is_tuple_type(const String& type) {
 }
 
 DataType::ConstPtr DataTypeClassNameParser::parse_one(const String& type,
-                                                      SimpleDataTypeCache& cache) {
+                                                      SimpleDataTypeCache& cache, int depth) {
+  if (depth == MAX_TYPE_DEPTH) {
+    LOG_ERROR("Data type is nested more than %d levels", MAX_TYPE_DEPTH);
+    return DataType::ConstPtr();
+  }
+
   bool is_frozen = DataTypeClassNameParser::is_frozen(type);
 
   String class_name;
@@ -305,7 +322,7 @@ DataType::ConstPtr DataTypeClassNameParser::parse_one(const String& type,
     if (!parser.get_type_params(&params) || params.empty()) {
       return DataType::ConstPtr();
     }
-    DataType::ConstPtr element_type(parse_one(params[0], cache));
+    DataType::ConstPtr element_type(parse_one(params[0], cache, depth + 1));
     if (!element_type) {
       return DataType::ConstPtr();
     }
@@ -315,7 +332,7 @@ DataType::ConstPtr DataTypeClassNameParser::parse_one(const String& type,
     if (!parser.get_type_params(&params) || params.empty()) {
       return DataType::ConstPtr();
     }
-    DataType::ConstPtr element_type(parse_one(params[0], cache));
+    DataType::ConstPtr element_type(parse_one(params[0], cache, depth + 1));
     if (!element_type) {
       return DataType::ConstPtr();
     }
@@ -325,8 +342,8 @@ DataType::ConstPtr DataTypeClassNameParser::parse_one(const String& type,
     if (!parser.get_type_params(&params) || params.size() < 2) {
       return DataType::ConstPtr();
     }
-    DataType::ConstPtr key_type(parse_one(params[0], cache));
-    DataType::ConstPtr value_type(parse_one(params[1], cache));
+    DataType::ConstPtr key_type(parse_one(params[0], cache, depth + 1));
+    DataType::ConstPtr value_type(parse_one(params[1], cache, depth + 1));
     if (!key_type || !value_type) {
       return DataType::ConstPtr();
     }
@@ -372,7 +389,7 @@ DataType::ConstPtr DataTypeClassNameParser::parse_one(const String& type,
     UserType::FieldVec fields;
     for (NameAndTypeParamsVec::const_iterator i = raw_fields.begin(), end = raw_fields.end();
          i != end; ++i) {
-      DataType::ConstPtr data_type = parse_one(i->second, cache);
+      DataType::ConstPtr data_type = parse_one(i->second, cache, depth + 1);
       if (!data_type) {
         return DataType::ConstPtr();
       }
@@ -391,7 +408,7 @@ DataType::ConstPtr DataTypeClassNameParser::parse_one(const String& type,
     DataType::Vec types;
     for (TypeParamsVec::const_iterator i = raw_types.begin(), end = raw_types.end(); i != end;
          ++i) {
-      DataType::ConstPtr data_type = parse_one(*i, cache);
+      DataType::ConstPtr data_type = parse_one(*i, cache, depth + 1);
       if (!data_type) {
         return DataType::ConstPtr();
       }

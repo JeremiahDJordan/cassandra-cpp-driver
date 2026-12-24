@@ -275,12 +275,49 @@ public:
       request->write(mockssandra::OPCODE_SUPPORTED, body);
     }
   };
+
+  class RowsWithoutMetadata : public mockssandra::Action {
+  public:
+    virtual void on_run(mockssandra::Request* request) const {
+      String body;
+      mockssandra::encode_int32(mockssandra::RESULT_ROWS, &body);
+      mockssandra::encode_int32(mockssandra::RESULT_FLAG_NO_METADATA, &body);
+      mockssandra::encode_int32(1, &body);  // Column count
+      mockssandra::encode_int32(1, &body);  // Row count
+      mockssandra::encode_int32(-1, &body); // Null
+      request->write(mockssandra::OPCODE_RESULT, body);
+    }
+  };
 };
 
 TEST_F(SessionUnitTest, ExecuteQueryNotConnected) {
   Session session;
   Future::Ptr future = session.execute(Request::ConstPtr(new QueryRequest("blah", 0)));
   ASSERT_EQ(CASS_ERROR_LIB_NO_HOSTS_AVAILABLE, future->error()->code);
+}
+
+TEST_F(SessionUnitTest, ExecuteQueryWithoutMetadata) {
+  mockssandra::SimpleRequestHandlerBuilder builder;
+  builder.on(mockssandra::OPCODE_QUERY)
+      .system_local()
+      .system_peers()
+      .is_query("blah")
+      .then(new RowsWithoutMetadata())
+      .empty_rows_result(1);
+  mockssandra::SimpleCluster cluster(builder.build());
+  ASSERT_EQ(cluster.start_all(), 0);
+
+  Config config;
+  config.contact_points().push_back(Address("127.0.0.1", 9042));
+  Session session;
+  connect(config, &session);
+
+  Future::Ptr future = session.execute(Request::ConstPtr(new QueryRequest("blah", 0)));
+  ASSERT_TRUE(future->wait_for(WAIT_FOR_TIME));
+  ASSERT_TRUE(future->error());
+  EXPECT_EQ(CASS_ERROR_LIB_UNEXPECTED_RESPONSE, future->error()->code);
+
+  close(&session);
 }
 
 TEST_F(SessionUnitTest, InvalidKeyspace) {

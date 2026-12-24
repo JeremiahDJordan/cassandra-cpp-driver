@@ -20,6 +20,7 @@
 
 #include "data_type_parser.hpp"
 
+using namespace datastax;
 using namespace datastax::internal;
 using namespace datastax::internal::core;
 
@@ -341,4 +342,21 @@ TEST(ClassTypeParserUnitTest, Frozen) {
   ASSERT_EQ(collection->types().size(), 1u);
   EXPECT_EQ(collection->types()[0]->value_type(), CASS_VALUE_TYPE_LIST);
   EXPECT_TRUE(collection->types()[0]->is_frozen());
+}
+
+TEST(ClassTypeParserUnitTest, Nested) {
+  SimpleDataTypeCache cache;
+  const String list("org.apache.cassandra.db.marshal.ListType(");
+
+  String type("org.apache.cassandra.db.marshal.Int32Type");
+  for (int i = 0; i < 63; ++i)
+    type = list + type + ")";
+  EXPECT_TRUE(DataTypeClassNameParser::parse_one(type, cache));
+  EXPECT_FALSE(DataTypeClassNameParser::parse_one(list + type + ")", cache));
+
+  type.clear();
+  for (int i = 0; i < 20000; ++i)
+    type.append(list);
+  type.append("org.apache.cassandra.db.marshal.Int32Type").append(20000, ')');
+  EXPECT_FALSE(DataTypeClassNameParser::parse_one(type, cache));
 }
