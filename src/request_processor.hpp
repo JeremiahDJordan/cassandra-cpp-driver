@@ -319,8 +319,10 @@ private:
   friend class ProcessorNotifyHostReady;
   friend class ProcessorNotifyMaybeHostUp;
   friend class ProcessorNotifyTokenMapUpdate;
+  friend class SetKeyspaceProcessor;
 
 private:
+  void internal_set_keyspace(const String& keyspace);
   void internal_host_add(const Host::Ptr& host);
   void internal_host_remove(const Host::Ptr& host);
   void internal_host_ready(const Host::Ptr& host);

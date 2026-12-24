@@ -1500,8 +1500,15 @@ void Request::error(int32_t code, const String& message) {
 
 void Request::wait(uint64_t timeout, const Action* action) {
   inc_ref();
+  client_->add_waiting_request(this);
   timer_action_ = action;
   timer_.start(client_->server()->loop(), timeout, bind_callback(&Request::on_timeout, this));
+}
+
+void Request::cancel_wait() {
+  client_->remove_waiting_request(this);
+  timer_.stop();
+  dec_ref();
 }
 
 void Request::close() { client_->close(); }
@@ -1549,6 +1556,7 @@ const Host& Request::host(const Address& address) const {
 Hosts Request::hosts() const { return client_->cluster()->hosts(); }
 
 void Request::on_timeout(Timer* timer) {
+  client_->remove_waiting_request(this);
   timer_action_->run_next(this);
   dec_ref();
 }
@@ -2182,6 +2190,12 @@ void ClientConnection::write_message(const String& message) {
   encode_segments(BufferVec(1, Buffer(message.data(), message.size())),
                   Vector<size_t>(1, message.size()), uses_lz4(), &segments);
   write(segments[0].data(), segments[0].size());
+}
+
+void ClientConnection::on_close() {
+  while (!waiting_requests_.is_empty()) {
+    waiting_requests_.front()->cancel_wait();
+  }
 }
 
 Event::Event(const String& event_body)
