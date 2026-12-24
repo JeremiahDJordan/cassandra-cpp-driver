@@ -3,7 +3,8 @@ Priority: extra
 Maintainer: Michael Penick <michael.penick@datastax.com>
 Build-Depends: debhelper (>= 9.0.0), dh-exec, cmake, make,
         libuv1-dev (>= 1.0.0),
-        libssl-dev
+        libssl-dev,
+        zlib1g-dev
 Standards-Version: 3.9.2
 Section: libs
 Homepage: https://github.com/apache/cassandra-cpp-driver/
@@ -23,7 +24,8 @@ Description: C/C++ client driver for Apache Cassandra and DataStax Products - ru
 Package: cassandra-cpp-driver-dev
 Section: libdevel
 Architecture: any
-Depends: cassandra-cpp-driver (= ${binary:Version}), ${misc:Depends}
+Depends: cassandra-cpp-driver (= ${binary:Version}), ${misc:Depends},
+        libuv1-dev (>= 1.0.0), libssl-dev, zlib1g-dev
 Description: C/C++ client driver for Apache Cassandra and DataStax Products - development files
  A modern, feature-rich, and highly tunable C/C++ client library for Apache
  Cassandra and DataStax Products using Cassandra's native protocol and Cassandra Query
