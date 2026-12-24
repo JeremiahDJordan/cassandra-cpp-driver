@@ -82,6 +82,10 @@ public:
       return;
     }
     result_ = ResultResponse::Ptr(response->response_body());
+    if (!has_valid_rows(result_.get())) {
+      control_connection_->defunct();
+      return;
+    }
     callback_(this);
   }
 
@@ -125,7 +129,8 @@ public:
 
   virtual void on_chain_set() {
     for (Map::const_iterator it = responses().begin(), end = responses().end(); it != end; ++it) {
-      if (it->second->opcode() != CQL_OPCODE_RESULT) {
+      if (it->second->opcode() != CQL_OPCODE_RESULT ||
+          !has_valid_rows(static_cast<const ResultResponse*>(it->second.get()))) {
         control_connection_->defunct();
         return;
       }

@@ -25,9 +25,9 @@ bool MapIterator::decode_pair() {
 }
 
 bool MapIterator::next() {
-  if (index_ + 1 >= count_) {
+  if (index_ + 1 >= count_ || error_code() != CASS_OK) {
     return false;
   }
   ++index_;
-  return decode_pair();
+  return decode_pair() || set_damaged();
 }

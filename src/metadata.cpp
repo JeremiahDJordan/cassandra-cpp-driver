@@ -2025,14 +2025,7 @@ void Metadata::InternalData::update_user_types(const VersionNumber& server_versi
 
     UserType::FieldVec fields;
 
-    while (names.next()) {
-      if (!types.next()) {
-        LOG_ERROR("The number of 'field_type's doesn\"t match the number of field_names for "
-                  "keyspace \"%s\" and type \"%s\"",
-                  keyspace_name.c_str(), type_name.c_str());
-        break;
-      }
-
+    while (names.next() && types.next()) {
       const Value* name = names.value();
       const Value* type = types.value();
 
@@ -2059,6 +2052,13 @@ void Metadata::InternalData::update_user_types(const VersionNumber& server_versi
       }
 
       fields.push_back(UserType::Field(field_name, data_type));
+    }
+
+    if (names_value->count() != types_value->count() ||
+        fields.size() != static_cast<size_t>(names_value->count())) {
+      LOG_ERROR("Invalid 'field_names' or 'field_types' for keyspace \"%s\" and type \"%s\"",
+                keyspace_name.c_str(), type_name.c_str());
+      continue;
     }
 
     keyspace->get_or_create_user_type(type_name, false)->set_fields(fields);

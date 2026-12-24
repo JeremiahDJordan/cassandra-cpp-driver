@@ -21,11 +21,11 @@
 using namespace datastax::internal::core;
 
 bool CollectionIterator::next() {
-  if (index_ + 1 >= count_) {
+  if (index_ + 1 >= count_ || error_code() != CASS_OK) {
     return false;
   }
   ++index_;
-  return decode_value();
+  return decode_value() || set_damaged();
 }
 
 bool CollectionIterator::decode_value() {
@@ -39,11 +39,12 @@ bool CollectionIterator::decode_value() {
 }
 
 bool TupleIterator::next() {
-  if (next_ == end_) {
+  // A tuple can have fewer values than its type
+  if (next_ == end_ || decoder_.remaining() == 0 || error_code() != CASS_OK) {
     return false;
   }
   current_ = next_++;
 
   value_ = decoder_.decode_value(*current_);
-  return value_.is_valid();
+  return value_.is_valid() || set_damaged();
 }

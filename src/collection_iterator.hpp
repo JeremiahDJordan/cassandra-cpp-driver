@@ -67,9 +67,9 @@ class TupleIterator : public ValueIterator {
 public:
   TupleIterator(const Value* tuple)
       : ValueIterator(CASS_ITERATOR_TYPE_TUPLE, tuple->decoder()) {
-    CollectionType::ConstPtr collection_type(tuple->data_type());
-    next_ = collection_type->types().begin();
-    end_ = collection_type->types().end();
+    const CompositeType& tuple_type = static_cast<const CompositeType&>(*tuple->data_type());
+    next_ = tuple_type.types().begin();
+    end_ = tuple_type.types().end();
   }
 
   virtual bool next();

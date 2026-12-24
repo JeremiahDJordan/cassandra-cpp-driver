@@ -32,6 +32,10 @@ extern "C" {
 
 void cass_iterator_free(CassIterator* iterator) { delete iterator->from(); }
 
+CassError cass_iterator_error_code(const CassIterator* iterator) {
+  return iterator->from()->error_code();
+}
+
 cass_bool_t cass_iterator_next(CassIterator* iterator) {
   return static_cast<cass_bool_t>(iterator->from()->next());
 }
