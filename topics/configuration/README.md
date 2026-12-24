@@ -479,6 +479,24 @@ the delay should consider the responsiveness guarantees of your application.
 Note: Single, sporadic requests are not generally affected by this delay and
 are processed immediately.
 
+At moderate request rates, most requests arrive while the I/O thread is waiting,
+and the delay can be a large part of their latency. If latency is more important
+than CPU usage, a delay of 0 sends requests without waiting for more requests to
+accumulate. This uses more system calls and can use more CPU time per request,
+and at high request rates it might not lower the latency. The new request ratio
+has no effect with a delay of 0.
+
+```c
+CassCluster* cluster = cass_cluster_new();
+
+/* Send requests without waiting for more requests to accumulate */
+cass_cluster_set_coalesce_delay(cluster, 0);
+
+/* ... */
+
+cass_cluster_free(cluster);
+```
+
 #### New request ratio
 
 The new request ratio controls how much time an I/O thread spends processing new
