@@ -363,13 +363,13 @@ void Connector::on_connect(SocketConnector* socket_connector) {
                                      settings_.heartbeat_interval_secs));
     connection_->set_listener(this);
 
+    EventLoop* event_loop = static_cast<EventLoop*>(loop_->data);
+    ReadBufferCache* read_buffers = event_loop ? event_loop->read_buffers() : NULL;
     if (socket_connector->ssl_session()) {
-      socket->set_handler(
-          new SslConnectionHandler(socket_connector->ssl_session().release(), connection_.get()));
+      socket->set_handler(new SslConnectionHandler(socket_connector->ssl_session().release(),
+                                                   connection_.get(), read_buffers));
     } else {
-      EventLoop* event_loop = static_cast<EventLoop*>(loop_->data);
-      socket->set_handler(
-          new ConnectionHandler(connection_.get(), event_loop ? event_loop->read_buffers() : NULL));
+      socket->set_handler(new ConnectionHandler(connection_.get(), read_buffers));
     }
 
     connection_->write_and_flush(

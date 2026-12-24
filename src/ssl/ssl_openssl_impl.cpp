@@ -540,6 +540,8 @@ OpenSslContext::OpenSslContext()
     , trusted_store_(X509_STORE_new()) {
   SSL_CTX_set_cert_store(ssl_ctx_, trusted_store_);
   SSL_CTX_set_verify(ssl_ctx_, SSL_VERIFY_NONE, ssl_no_verify_callback);
+  // Continue reading after records without application data. It isn't the default before 1.1.1.
+  SSL_CTX_set_mode(ssl_ctx_, SSL_MODE_AUTO_RETRY);
 #if DEBUG_SSL
   SSL_CTX_set_info_callback(ssl_ctx_, ssl_info_callback);
 #endif
