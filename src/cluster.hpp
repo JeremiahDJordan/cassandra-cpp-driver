@@ -404,6 +404,9 @@ private:
   void notify_or_record(const ClusterEvent& event);
 
 private:
+  bool has_host(const Host::Ptr& host) const;
+  bool is_host_up(const Address& address) const;
+
   bool prepare_host(const Host::Ptr& host, const PrepareHostHandler::Callback& callback);
 
   void on_prepare_host_add(const PrepareHostHandler* handler);
