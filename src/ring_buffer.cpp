@@ -104,7 +104,14 @@ size_t RingBuffer::read(char* out, size_t size) {
   // Free all empty buffers, but write_head's child
   free_empty();
 
-  return bytes_read;
+  size_t from_attached = attached_size_ > left ? left : attached_size_;
+  if (from_attached > 0) {
+    if (out != NULL) memcpy(out + offset, attached_data_, from_attached);
+    attached_data_ += from_attached;
+    attached_size_ -= from_attached;
+  }
+
+  return bytes_read + from_attached;
 }
 
 void RingBuffer::free_empty() {
@@ -205,6 +212,13 @@ void RingBuffer::write(const char* data, size_t size) {
   assert(left == 0);
 }
 
+void RingBuffer::detach() {
+  const char* data = attached_data_;
+  size_t size = attached_size_;
+  attach(NULL, 0);
+  write(data, size);
+}
+
 char* RingBuffer::peek_writable(size_t* size) {
   size_t available = BUFFER_LENGTH - write_head_->write_pos_;
   if (*size != 0 && available > *size)
@@ -243,6 +257,7 @@ void RingBuffer::try_allocate_for_write() {
 }
 
 void RingBuffer::reset() {
+  attach(NULL, 0);
   while (read_head_->read_pos_ != read_head_->write_pos_) {
     assert(read_head_->write_pos_ > read_head_->read_pos_);
 

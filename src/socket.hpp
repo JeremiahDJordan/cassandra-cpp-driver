@@ -171,18 +171,20 @@ private:
 /**
  * A socket handler that encrypts/decrypts socket data using SSL.
  */
-class SslSocketHandler : public SocketHandlerBase {
+class SslSocketHandler : public SocketHandler {
 public:
   /**
    * Constructor
    *
    * @param ssl_session A SSL session used to encrypt/decrypt data.
+   * @param read_buffers Optional read buffer cache shared across sockets on the
+   * same event loop. If NULL, the handler uses its own cache.
    */
-  SslSocketHandler(SslSession* ssl_session)
-      : ssl_session_(ssl_session) {}
+  SslSocketHandler(SslSession* ssl_session, ReadBufferCache* read_buffers = NULL)
+      : SocketHandler(read_buffers)
+      , ssl_session_(ssl_session) {}
 
   virtual SocketWriteBase* new_pending_write(Socket* socket);
-  virtual void alloc_buffer(size_t suggested_size, uv_buf_t* buf);
 
   virtual void on_read(Socket* socket, ssize_t nread, const uv_buf_t* buf);
 
@@ -194,6 +196,18 @@ public:
    * @param size The number of bytes decrypted.
    */
   virtual void on_ssl_read(Socket* socket, char* buf, size_t size) = 0;
+
+  /**
+   * Get the position where the next decrypted data belongs, so that it doesn't
+   * have to be copied. It's passed to on_ssl_read() after decrypting into it.
+   *
+   * @param size Set to the number of bytes that can be written to the position.
+   * @return The position, or NULL if there isn't one.
+   */
+  virtual char* decrypt_position(size_t* size) { return NULL; }
+
+private:
+  void decrypt(Socket* socket);
 
 private:
   ScopedPtr<SslSession> ssl_session_;

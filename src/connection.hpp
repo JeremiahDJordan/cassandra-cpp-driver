@@ -58,11 +58,13 @@ private:
  */
 class SslConnectionHandler : public SslSocketHandler {
 public:
-  SslConnectionHandler(SslSession* ssl_session, Connection* connection)
-      : SslSocketHandler(ssl_session)
+  SslConnectionHandler(SslSession* ssl_session, Connection* connection,
+                       ReadBufferCache* read_buffers = NULL)
+      : SslSocketHandler(ssl_session, read_buffers)
       , connection_(connection) {}
 
   virtual void on_ssl_read(Socket* socket, char* buf, size_t size);
+  virtual char* decrypt_position(size_t* size);
   virtual void on_write(Socket* socket, int status, SocketRequest* request);
   virtual void on_close();
 

@@ -121,6 +121,25 @@ private:
   String* result_;
 };
 
+// A session with records that have their size in the first byte. Like OpenSSL, it can return
+// without data after a record without application data, although there are more records.
+class TestSslSession : public SslSession {
+public:
+  TestSslSession()
+      : SslSession(Address(), "", "", CASS_SSL_VERIFY_NONE) {}
+
+  virtual bool is_handshake_done() const { return true; }
+  virtual void do_handshake() {}
+  virtual void verify() {}
+  virtual int encrypt(const char* data, size_t data_size) { return -1; }
+
+  virtual int decrypt(char* data, size_t data_size) {
+    char size = 0;
+    if (incoming_.read(&size, 1) == 0 || size == 0) return -1;
+    return incoming_.read(data, size);
+  }
+};
+
 class SocketUnitTest : public LoopTest {
 public:
   SocketSettings use_ssl(const String& cn = "") {
@@ -206,6 +225,13 @@ public:
     }
   }
 
+  static void read(SocketHandlerBase* handler, Socket* socket, const String& data) {
+    uv_buf_t buf;
+    handler->alloc_buffer(64 * 1024, &buf);
+    memcpy(buf.base, data.data(), data.size());
+    handler->on_read(socket, data.size(), &buf);
+  }
+
   static void on_request(uv_getaddrinfo_t* handle, int status, struct addrinfo* res) {
     if (status) {
       FAIL() << "Unable to Execute Test: "
@@ -281,6 +307,33 @@ TEST_F(SocketUnitTest, Ssl) {
   uv_run(loop(), UV_RUN_DEFAULT);
 
   EXPECT_EQ(result, "The socket is successfully connected and wrote data - Closed");
+}
+
+TEST_F(SocketUnitTest, SslRecords) {
+  Socket::Ptr socket(new Socket(Address("127.0.0.1", 8888), 1));
+  socket->inc_ref(); // For the event loop
+  ASSERT_EQ(uv_tcp_init(loop(), socket->handle()), 0);
+
+  String result;
+  TestSslSession* session = new TestSslSession();
+  SslTestSocketHandler handler(session, &result);
+
+  // Data that was received with the end of the handshake
+  session->incoming().write("\2ab\2c", 5);
+  read(&handler, socket.get(), "d");
+  EXPECT_EQ(result, "abcd");
+
+  // A record without data
+  read(&handler, socket.get(), String("\2ef\0\2gh\2i", 9));
+  EXPECT_EQ(result, "abcdef");
+  read(&handler, socket.get(), "j\1k");
+  EXPECT_EQ(result, "abcdefghijk");
+
+  read(&handler, socket.get(), "\6Closed\2lm");
+  EXPECT_EQ(result, "abcdefghijkClosed");
+  EXPECT_TRUE(socket->is_closing());
+
+  uv_run(loop(), UV_RUN_DEFAULT);
 }
 
 TEST_F(SocketUnitTest, SslSniServerName) {
