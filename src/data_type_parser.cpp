@@ -35,36 +35,8 @@
 #define TUPLE_TYPE "org.apache.cassandra.db.marshal.TupleType"
 
 using namespace datastax;
+using namespace datastax::internal;
 using namespace datastax::internal::core;
-
-int hex_value(int c) {
-  if (c >= '0' && c <= '9') {
-    return c - '0';
-  } else if (c >= 'A' && c <= 'F') {
-    return c - 'A' + 10;
-  } else if (c >= 'a' && c <= 'f') {
-    return c - 'a' + 10;
-  }
-  return -1;
-}
-
-bool from_hex(const String& hex, String* result) {
-  if ((hex.length() & 1) == 1) { // Invalid if not divisible by 2
-    return false;
-  }
-  size_t size = hex.length() / 2;
-  result->resize(size);
-  for (size_t i = 0; i < size; ++i) {
-    int half0 = hex_value(hex[i * 2]);
-    int half1 = hex_value(hex[i * 2 + 1]);
-    if (half0 < 0 || half1 < 0) {
-      return false;
-    }
-    (*result)[i] =
-        static_cast<char>((static_cast<uint8_t>(half0) << 4) | static_cast<uint8_t>(half1));
-  }
-  return true;
-}
 
 DataType::ConstPtr DataTypeCqlNameParser::parse(const String& type, SimpleDataTypeCache& cache,
                                                 KeyspaceMetadata* keyspace, bool is_frozen,

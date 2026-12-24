@@ -232,12 +232,13 @@ inline String to_string(const RandomPartitioner::Token& token) {
 }
 
 inline String to_string(const ByteOrderedPartitioner::Token& token) {
-  String s;
+  OStringStream ss;
+  ss << std::hex << std::setfill('0');
   for (ByteOrderedPartitioner::Token::const_iterator it = token.begin(), end = token.end();
        it != end; ++it) {
-    s.push_back(static_cast<char>(*it));
+    ss << std::setw(2) << static_cast<int>(*it);
   }
-  return s;
+  return ss.str();
 }
 
 template <class TokenType>
