@@ -460,6 +460,7 @@ void RequestExecution::on_write(Connection* connection) {
   assert(current_host_ && "Tried to start on a non-existent host");
   current_host_->increment_inflight_requests();
   connection_ = connection;
+  start_time_ns_ = uv_hrtime(); // Each attempt has its own latency
   if (request()->record_attempted_addresses()) {
     request_handler_->add_attempted_address(current_host_->address(), RequestHandler::Protected());
   }
@@ -547,6 +548,11 @@ void RequestExecution::on_result_response(Connection* connection, ResponseMessag
   ResultResponse* result = static_cast<ResultResponse*>(response->response_body().get());
 
   switch (result->kind()) {
+    case CASS_RESULT_KIND_VOID:
+      current_host_->update_latency(uv_hrtime() - start_time_ns_);
+      set_response(response->response_body());
+      break;
+
     case CASS_RESULT_KIND_ROWS:
       current_host_->update_latency(uv_hrtime() - start_time_ns_);
 
