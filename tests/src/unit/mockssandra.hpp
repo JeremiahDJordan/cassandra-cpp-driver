@@ -702,6 +702,7 @@ public:
           ClientConnection* client);
 
   int8_t version() const { return version_; }
+  int8_t flags() const { return flags_; }
   int16_t stream() const { return stream_; }
   int8_t opcode() const { return opcode_; }
 

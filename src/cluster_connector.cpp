@@ -285,9 +285,8 @@ void ClusterConnector::on_connect(ControlConnector* connector) {
 
     if (settings_.control_connection_settings.connection_settings.compression !=
         CASS_COMPRESSION_NONE) {
-      if (connector->protocol_version() != CASS_PROTOCOL_VERSION_V5) {
-        LOG_WARN("Compression is only supported with protocol version v5. Using protocol version "
-                 "%s without compression.",
+      if (connector->protocol_version().is_dse()) {
+        LOG_WARN("Compression isn't supported with protocol version %s",
                  connector->protocol_version().to_string().c_str());
       } else if (!supports_lz4(connector->supported_options())) {
         LOG_WARN("Host %s doesn't support compression with LZ4. Hosts that don't support it are "

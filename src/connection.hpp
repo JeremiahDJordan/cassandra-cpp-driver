@@ -211,6 +211,17 @@ public:
   void start_segments(bool use_lz4 = false, ReadBufferCache* buffers = NULL);
 
   /**
+   * Allow compressed responses from now on (protocol v4 and earlier). The response to STARTUP is
+   * compressed already.
+   */
+  void allow_compressed_responses();
+
+  /**
+   * Compress requests from now on (protocol v4 and earlier).
+   */
+  void start_compression() { socket_->start_compression(); }
+
+  /**
    * Set the listener that will handle events for the connection.
    *
    * @param listener The connection listener.
@@ -268,6 +279,7 @@ private:
 
   List<SocketRequest> pending_reads_;
   ScopedPtr<ResponseMessage> response_;
+  bool allows_compression_;
   ReadBufferCache segment_buffers_;
   ReadBufferCache* used_segment_buffers_; // NULL without segments
   ScopedPtr<SegmentReader> segment_reader_;

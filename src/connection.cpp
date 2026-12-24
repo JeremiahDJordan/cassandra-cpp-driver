@@ -146,6 +146,7 @@ Connection::Connection(const Socket::Ptr& socket, const Host::Ptr& host,
     , host_(host)
     , inflight_request_count_(0)
     , response_(new ResponseMessage())
+    , allows_compression_(false)
     , segment_buffers_(CASS_SEGMENT_BUFFER_SIZE)
     , used_segment_buffers_(NULL)
     , listener_(&nop_listener__)
@@ -214,6 +215,11 @@ void Connection::start_segments(bool use_lz4, ReadBufferCache* buffers) {
   segment_reader_.reset(new SegmentReader(this, used_segment_buffers_, use_lz4));
   response_.reset(new ResponseMessage(true));
   socket_->start_segments(use_lz4);
+}
+
+void Connection::allow_compressed_responses() {
+  allows_compression_ = true;
+  response_.reset(new ResponseMessage(false, true));
 }
 
 void Connection::start_heartbeats() {
@@ -361,7 +367,7 @@ size_t Connection::decode_messages(const char* buf, size_t size) {
 
     if (response_->is_body_ready()) {
       ScopedPtr<ResponseMessage> response(response_.release());
-      response_.reset(new ResponseMessage(uses_segments));
+      response_.reset(new ResponseMessage(uses_segments, allows_compression_));
 
       LOG_TRACE("Consumed message type %s with stream %d, input %u, remaining %u on host %s",
                 opcode_to_string(response->opcode()).c_str(), static_cast<int>(response->stream()),

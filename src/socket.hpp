@@ -359,6 +359,11 @@ public:
     uses_lz4_ = use_lz4;
   }
 
+  /**
+   * Compress all following requests (protocol v4 and earlier).
+   */
+  void start_compression() { uses_lz4_ = true; }
+
   bool uses_lz4() const { return uses_lz4_; }
 
   /**
