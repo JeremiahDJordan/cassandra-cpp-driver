@@ -1110,3 +1110,137 @@ TEST_F(SessionUnitTest, RequestTimeoutWithMoreSpeculativeExecutionsThanHosts) {
   ASSERT_TRUE(future->error());
   EXPECT_EQ(CASS_ERROR_LIB_REQUEST_TIMED_OUT, future->error()->code);
 }
+
+/**
+ * Counts the requests on all nodes.
+ */
+struct CountRequests : public mockssandra::Action {
+  CountRequests(Atomic<int>* count)
+      : count(count) {}
+
+  virtual void on_run(mockssandra::Request* request) const {
+    count->fetch_add(1);
+    run_next(request);
+  }
+
+  Atomic<int>* count;
+};
+
+class SchemaChangeResult : public mockssandra::Action {
+public:
+  virtual void on_run(mockssandra::Request* request) const {
+    String body;
+    mockssandra::encode_int32(mockssandra::RESULT_SCHEMA_CHANGE, &body);
+    mockssandra::encode_string("CREATED", &body);
+    mockssandra::encode_string("KEYSPACE", &body);
+    mockssandra::encode_string("keyspace", &body);
+    request->write(mockssandra::OPCODE_RESULT, body);
+  }
+};
+
+TEST_F(SessionUnitTest, SetKeyspaceTimeoutBeforeSchemaAgreement) {
+  mockssandra::Action::Builder create_with_delay;
+  create_with_delay.wait(200).execute(new SchemaChangeResult());
+
+  mockssandra::SimpleRequestHandlerBuilder builder;
+  builder.on(mockssandra::OPCODE_QUERY)
+      .system_local()
+      .system_peers()
+      .is_query("CREATE KEYSPACE")
+      .then(create_with_delay)
+      .is_query("USE foo")
+      .then(mockssandra::Action::Builder()
+                .is_address("127.0.0.1")
+                .then(mockssandra::Action::Builder().no_result())
+                .use_keyspace("foo"))
+      .empty_rows_result(1);
+  mockssandra::SimpleCluster cluster(builder.build(), 2);
+  ASSERT_EQ(cluster.start_all(), 0);
+
+  Config config;
+  config.contact_points().push_back(Address("127.0.0.1", 9042));
+  config.set_use_schema(false);
+
+  Session session;
+  connect(config, &session);
+
+  QueryRequest::Ptr create_request(new QueryRequest("CREATE KEYSPACE", 0));
+  create_request->set_host(Address("127.0.0.1", 9042));
+  create_request->set_request_timeout_ms(500); // Also for the schema agreement queries
+  Future::Ptr create_future(session.execute(Request::ConstPtr(create_request)));
+
+  // The keyspace changes before the queries for the schema agreement are written
+  QueryRequest::Ptr use_request(new QueryRequest("USE foo", 0));
+  use_request->set_host(Address("127.0.0.2", 9042));
+  Future::Ptr use_future(session.execute(Request::ConstPtr(use_request)));
+  EXPECT_TRUE(use_future->wait_for(WAIT_FOR_TIME));
+  EXPECT_FALSE(use_future->error());
+
+  EXPECT_TRUE(create_future->wait_for(WAIT_FOR_TIME));
+  EXPECT_FALSE(create_future->error());
+
+  close(&session);
+}
+
+TEST_F(SessionUnitTest, SetKeyspaceResponseAfterTimeout) {
+  Atomic<int> count(0);
+
+  mockssandra::Action::Builder use_with_delay;
+  use_with_delay.wait(400).use_keyspace("foo");
+  mockssandra::Action::Builder count_and_respond;
+  count_and_respond.execute(new CountRequests(&count)).void_result();
+
+  mockssandra::SimpleRequestHandlerBuilder builder;
+  builder.on(mockssandra::OPCODE_QUERY)
+      .system_local()
+      .system_peers()
+      .is_query("INSERT")
+      .then(count_and_respond)
+      .is_query("USE foo")
+      .then(mockssandra::Action::Builder()
+                .is_address("127.0.0.1")
+                .then(use_with_delay)
+                .use_keyspace("foo"))
+      .empty_rows_result(1);
+  mockssandra::SimpleCluster cluster(builder.build(), 2);
+  ASSERT_EQ(cluster.start_all(), 0);
+
+  Config config;
+  config.contact_points().push_back(Address("127.0.0.1", 9042));
+  config.set_request_timeout(200);
+  config.set_use_schema(false);
+
+  Session session;
+  connect(config, &session);
+
+  QueryRequest::Ptr use_request(new QueryRequest("USE foo", 0));
+  use_request->set_host(Address("127.0.0.2", 9042));
+  Future::Ptr use_future(session.execute(Request::ConstPtr(use_request)));
+  ASSERT_TRUE(use_future->wait_for(WAIT_FOR_TIME));
+  ASSERT_FALSE(use_future->error());
+
+  // One of two requests uses 127.0.0.1, where the keyspace isn't set in time
+  for (int i = 1; i <= 2; ++i) {
+    Future::Ptr future(session.execute(Request::ConstPtr(new QueryRequest("INSERT", 0))));
+    ASSERT_TRUE(future->wait_for(WAIT_FOR_TIME));
+    ASSERT_FALSE(future->error()) << future->error()->message;
+  }
+
+  // This request is answered after the late response on the same connection
+  QueryRequest::Ptr last_request(new QueryRequest("SELECT", 0));
+  last_request->set_host(Address("127.0.0.1", 9042));
+  last_request->set_request_timeout_ms(5000);
+  Future::Ptr last_future(session.execute(Request::ConstPtr(last_request)));
+  EXPECT_TRUE(last_future->wait_for(WAIT_FOR_TIME));
+  EXPECT_FALSE(last_future->error());
+  EXPECT_EQ(2, count.load());
+
+  const char* addresses[] = { "127.0.0.1", "127.0.0.2" };
+  for (int i = 0; i < 2; ++i) {
+    Host::Ptr host(session.cluster()->find_host(Address(addresses[i], 9042)));
+    ASSERT_TRUE(host);
+    EXPECT_EQ(0, host->inflight_request_count());
+  }
+
+  close(&session);
+}

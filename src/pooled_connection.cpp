@@ -65,6 +65,8 @@ ChainedSetKeyspaceCallback::ChainedSetKeyspaceCallback(Connection* connection,
     , chained_callback_(chained_callback) {}
 
 void ChainedSetKeyspaceCallback::on_internal_set(ResponseMessage* response) {
+  if (!chained_callback_) return; // Already retried on another host
+
   switch (response->opcode()) {
     case CQL_OPCODE_RESULT:
       on_result_response(response);
@@ -82,10 +84,15 @@ void ChainedSetKeyspaceCallback::on_internal_set(ResponseMessage* response) {
 
 void ChainedSetKeyspaceCallback::on_internal_error(CassError code, const String& message) {
   connection_->defunct();
+  if (!chained_callback_) return; // Already retried on another host
   chained_callback_->on_error(CASS_ERROR_LIB_UNABLE_TO_SET_KEYSPACE, "Unable to set keyspace");
 }
 
-void ChainedSetKeyspaceCallback::on_internal_timeout() { chained_callback_->on_retry_next_host(); }
+void ChainedSetKeyspaceCallback::on_internal_timeout() {
+  RequestCallback::Ptr callback(chained_callback_);
+  chained_callback_.reset();
+  callback->on_retry_next_host();
+}
 
 void ChainedSetKeyspaceCallback::on_result_response(ResponseMessage* response) {
   ResultResponse* result = static_cast<ResultResponse*>(response->response_body().get());

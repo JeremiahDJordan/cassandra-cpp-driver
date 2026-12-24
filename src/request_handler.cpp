@@ -424,6 +424,7 @@ RequestExecution::RequestExecution(RequestHandler* request_handler)
     : RequestCallback(request_handler->wrapper())
     , request_handler_(request_handler)
     , current_host_(request_handler->next_host(RequestHandler::Protected()))
+    , connection_(NULL)
     , num_retries_(0)
     , start_time_ns_(uv_hrtime()) {}
 
@@ -432,7 +433,7 @@ void RequestExecution::on_execute_next(Timer* timer) { request_handler_->execute
 void RequestExecution::on_retry_current_host() { retry_current_host(); }
 
 void RequestExecution::on_retry_next_host() {
-  if (current_host_) current_host_->decrement_inflight_requests();
+  decrement_inflight_requests();
   retry_next_host();
 }
 
@@ -446,6 +447,13 @@ void RequestExecution::retry_current_host() {
 void RequestExecution::retry_next_host() {
   next_host();
   retry_current_host();
+}
+
+void RequestExecution::decrement_inflight_requests() {
+  // The request is only counted while it's written and hasn't got a response.
+  if (connection_ == NULL) return;
+  connection_ = NULL;
+  current_host_->decrement_inflight_requests();
 }
 
 void RequestExecution::on_write(Connection* connection) {
@@ -471,8 +479,8 @@ void RequestExecution::on_set(ResponseMessage* response) {
   assert(connection_ != NULL);
   assert(current_host_ && "Tried to set on a non-existent host");
 
-  current_host_->decrement_inflight_requests();
   Connection* connection = connection_;
+  decrement_inflight_requests();
 
   switch (response->opcode()) {
     case CQL_OPCODE_RESULT:
@@ -489,7 +497,7 @@ void RequestExecution::on_set(ResponseMessage* response) {
 }
 
 void RequestExecution::on_error(CassError code, const String& message) {
-  if (current_host_) current_host_->decrement_inflight_requests();
+  decrement_inflight_requests();
   set_error(code, message);
 }
 
