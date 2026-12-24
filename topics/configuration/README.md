@@ -231,9 +231,6 @@ option.
 ```c
 CassCluster* cluster = cass_cluster_new();
 
-/* Compression is currently only used with protocol version v5 */
-cass_cluster_set_protocol_version(cluster, CASS_PROTOCOL_VERSION_V5);
-
 if (cass_cluster_set_compression(cluster, CASS_COMPRESSION_LZ4) != CASS_OK) {
   /* The driver was built without LZ4 */
 }

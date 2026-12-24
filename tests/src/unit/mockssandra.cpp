@@ -22,11 +22,16 @@
 #include <stdio.h>
 
 #include "control_connection.hpp" // For host queries
+#include "driver_config.hpp"
 #include "memory.hpp"
 #include "scoped_lock.hpp"
 #include "tracing_data_handler.hpp" // For tracing query
 #include "utils.hpp"
 #include "uuids.hpp"
+
+#if defined(HAVE_LZ4)
+#include <lz4.h>
+#endif
 
 #include <openssl/bio.h>
 #include <openssl/dh.h>
@@ -1465,6 +1470,20 @@ Request::Request(int8_t version, int8_t flags, int16_t stream, int8_t opcode, co
 void Request::write(int8_t opcode, const String& body) { write(stream_, opcode, body); }
 
 void Request::write(int16_t stream, int8_t opcode, const String& body) {
+#if defined(HAVE_LZ4)
+  // Cassandra compresses all messages, including the response to STARTUP.
+  if (version_ < 5 && client_->uses_lz4()) {
+    String compressed;
+    encode_int32(body.size(), &compressed);
+    String block(LZ4_compressBound(body.size()), 0);
+    block.resize(LZ4_compress_default(body.data(), &block[0], body.size(), block.size()));
+    compressed += block;
+    client_->write_message(
+        encode_header(version_, flags_ | CASS_FLAG_COMPRESSION, stream, opcode, compressed.size()) +
+        compressed);
+    return;
+  }
+#endif
   client_->write_message(encode_header(version_, flags_, stream, opcode, body.size()) + body);
   if (version_ == 5 && opcode_ == OPCODE_STARTUP &&
       (opcode == OPCODE_READY || opcode == OPCODE_AUTHENTICATE)) {
@@ -2106,7 +2125,19 @@ int32_t ProtocolHandler::decode_frame(ClientConnection* client, const char* fram
 }
 
 void ProtocolHandler::decode_body(ClientConnection* client, const char* body, int32_t len) {
-  Request::Ptr request(new Request(version_, flags_, stream_, opcode_, String(body, len), client));
+  String uncompressed(body, len);
+#if defined(HAVE_LZ4)
+  if (flags_ & CASS_FLAG_COMPRESSION) {
+    int32_t size = 0;
+    decode_int32(body, body + len, &size);
+    uncompressed.resize(size);
+    if (LZ4_decompress_safe(body + 4, &uncompressed[0], len - 4, size) != size) {
+      client->close();
+      return;
+    }
+  }
+#endif
+  Request::Ptr request(new Request(version_, flags_, stream_, opcode_, uncompressed, client));
   request_handler_->run(request.get());
 }
 

@@ -83,9 +83,11 @@ public:
    * Constructor.
    *
    * @param uses_segments true if the message is received in segments (protocol v5).
+   * @param allows_compression true if the body can be compressed (protocol v4 and earlier).
    */
-  explicit ResponseMessage(bool uses_segments = false)
+  explicit ResponseMessage(bool uses_segments = false, bool allows_compression = false)
       : uses_segments_(uses_segments)
+      , allows_compression_(allows_compression)
       , version_(0)
       , flags_(0)
       , stream_(0)
@@ -131,9 +133,11 @@ public:
 
 private:
   bool allocate_body(int8_t opcode);
+  bool is_compressed() const;
 
 private:
   const bool uses_segments_;
+  const bool allows_compression_;
   uint8_t version_;
   uint8_t flags_;
   int16_t stream_;
@@ -150,6 +154,7 @@ private:
   bool is_body_error_;
   Response::Ptr response_body_;
   char* body_buffer_pos_;
+  RefBuffer::Ptr compressed_body_; // The input of decode() can point into it.
 
 private:
   DISALLOW_COPY_AND_ASSIGN(ResponseMessage);

@@ -16,6 +16,7 @@
 
 #include "socket.hpp"
 
+#include "compression.hpp"
 #include "logger.hpp"
 #include "segment.hpp"
 
@@ -226,7 +227,11 @@ int32_t SocketWriteBase::write(SocketRequest* request) {
   }
 
   requests_.push_back(request);
-  if (socket_->uses_segments_) message_sizes_.push_back(request_size);
+  if (socket_->uses_segments_) {
+    message_sizes_.push_back(request_size);
+  } else if (socket_->uses_lz4_) {
+    request_size = compress_message(last_buffer_size, request_size, &buffers_);
+  }
 
   return request_size;
 }
