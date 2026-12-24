@@ -19,6 +19,7 @@
 #include "event_loop_test.hpp"
 #include "query_request.hpp"
 #include "session.hpp"
+#include "speculative_execution.hpp"
 
 #define KEYSPACE "datastax"
 #define NUM_THREADS 2         // Number of threads to execute queries using a session
@@ -1049,4 +1050,35 @@ TEST_F(SessionUnitTest, DbaasDefaultConsistencyExecutionProfileNotUpdate) {
       check_consistency(session, CASS_DEFAULT_DBAAS_CONSISTENCY, CASS_CONSISTENCY_LOCAL_ONE));
 
   close(&session);
+}
+
+TEST_F(SessionUnitTest, RequestTimeoutWithMoreSpeculativeExecutionsThanHosts) {
+  mockssandra::SimpleRequestHandlerBuilder builder;
+  builder.on(mockssandra::OPCODE_QUERY)
+      .system_local()
+      .system_peers()
+      .is_query("no response")
+      .then(mockssandra::Action::Builder().no_result())
+      .empty_rows_result(1);
+  mockssandra::SimpleCluster cluster(builder.build());
+  ASSERT_EQ(cluster.start_all(), 0);
+
+  Config config;
+  config.contact_points().push_back(Address("127.0.0.1", 9042));
+  config.set_request_timeout(200);
+  config.set_speculative_execution_policy(new ConstantSpeculativeExecutionPolicy(0, 1));
+
+  Session session;
+  connect(config, &session);
+
+  QueryRequest::Ptr request(new QueryRequest("no response", 0));
+  request->set_is_idempotent(true);
+
+  Future::Ptr future(session.execute(Request::ConstPtr(request)));
+  bool is_finished = future->wait_for(WAIT_FOR_TIME);
+  close(&session);
+
+  ASSERT_TRUE(is_finished) << "Timed out executing query";
+  ASSERT_TRUE(future->error());
+  EXPECT_EQ(CASS_ERROR_LIB_REQUEST_TIMED_OUT, future->error()->code);
 }
