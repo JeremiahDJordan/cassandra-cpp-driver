@@ -57,12 +57,20 @@ CassError cass_value_get_dse_point(const CassValue* value, cass_double_t* x, cas
   return CASS_OK;
 }
 
+static bool decode_precision(int8_t value, DseDateRangePrecision* output) {
+  if (value < DSE_DATE_RANGE_PRECISION_YEAR || value > DSE_DATE_RANGE_PRECISION_MILLISECOND) {
+    return false;
+  }
+  *output = static_cast<DseDateRangePrecision>(value);
+  return true;
+}
+
 CassError cass_value_get_dse_date_range(const CassValue* value, DseDateRange* range) {
   size_t size = 0;
   size_t expected_size = 0;
   const char* pos = NULL;
   const char* end = NULL;
-  DateRangeBoundType range_type;
+  int8_t range_type;
   DseDateRangeBound* first_bound = NULL;
   int8_t decoded_byte = 0;
 
@@ -76,14 +84,12 @@ CassError cass_value_get_dse_date_range(const CassValue* value, DseDateRange* ra
     return CASS_ERROR_LIB_NOT_ENOUGH_DATA;
   }
 
-  end = pos + size;
-
   // The format of the data is <type int8>[<from_time int64><from_precision int8>[<to_time
   // int64><to_precision int8>]] Depending on the type of range, we may have a subset of the
   // remaining fields. This translates to having 0, 1, or 2 bounds. If we have one bound, it may be
   // an upper or lower bound.
 
-  range_type = static_cast<DateRangeBoundType>(*pos++);
+  range_type = static_cast<int8_t>(*pos++);
 
   range->is_single_date =
       static_cast<cass_bool_t>(range_type == DATE_RANGE_BOUND_TYPE_SINGLE_DATE ||
@@ -117,6 +123,7 @@ CassError cass_value_get_dse_date_range(const CassValue* value, DseDateRange* ra
   if (size < expected_size) {
     return CASS_ERROR_LIB_NOT_ENOUGH_DATA;
   }
+  end = pos - 1 + expected_size; // Ignore additional bytes
 
   if (pos == end) {
     return CASS_OK;
@@ -125,7 +132,7 @@ CassError cass_value_get_dse_date_range(const CassValue* value, DseDateRange* ra
   // We have at least one bound; write to the attribute that was chosen earlier.
   pos = decode_int64(const_cast<char*>(pos), first_bound->time_ms);
   pos = decode_int8(const_cast<char*>(pos), decoded_byte);
-  first_bound->precision = static_cast<DseDateRangePrecision>(decoded_byte);
+  if (!decode_precision(decoded_byte, &first_bound->precision)) return CASS_ERROR_LIB_INVALID_DATA;
 
   if (pos == end) {
     return CASS_OK;
@@ -134,7 +141,9 @@ CassError cass_value_get_dse_date_range(const CassValue* value, DseDateRange* ra
   // This is the second bound; must be upper.
   pos = decode_int64(const_cast<char*>(pos), range->upper_bound.time_ms);
   decode_int8(const_cast<char*>(pos), decoded_byte);
-  range->upper_bound.precision = static_cast<DseDateRangePrecision>(decoded_byte);
+  if (!decode_precision(decoded_byte, &range->upper_bound.precision)) {
+    return CASS_ERROR_LIB_INVALID_DATA;
+  }
 
   return CASS_OK;
 }
