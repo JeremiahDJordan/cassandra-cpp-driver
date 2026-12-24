@@ -140,7 +140,6 @@ CassError PolygonIterator::reset_binary(const CassValue* value) {
   pos += sizeof(cass_uint32_t);
 
   const cass_byte_t* rings = pos;
-  const cass_byte_t* rings_end = pos + size;
 
   for (cass_uint32_t i = 0; i < num_rings; ++i) {
     cass_uint32_t num_points;
@@ -153,14 +152,15 @@ CassError PolygonIterator::reset_binary(const CassValue* value) {
     num_points = decode_uint32(pos, byte_order);
     pos += sizeof(cass_uint32_t);
 
-    if (size < 2 * num_points * sizeof(cass_double_t)) {
+    if (num_points > size / (2 * sizeof(cass_double_t))) {
       return CASS_ERROR_LIB_NOT_ENOUGH_DATA;
     }
-    size -= 2 * num_points * sizeof(cass_double_t);
+    size -= num_points * 2 * sizeof(cass_double_t);
+    pos += num_points * 2 * sizeof(cass_double_t);
   }
 
   num_rings_ = num_rings;
-  binary_iterator_ = BinaryIterator(rings, rings_end, byte_order);
+  binary_iterator_ = BinaryIterator(rings, pos, byte_order);
   iterator_ = &binary_iterator_;
 
   return CASS_OK;
@@ -257,7 +257,11 @@ CassError PolygonIterator::BinaryIterator::next_num_points(cass_uint32_t* num_po
   uint32_t n = *num_points = decode_uint32(position_, byte_order_);
   position_ += sizeof(cass_uint32_t);
   points_end_ = position_ + n * 2 * sizeof(cass_double_t);
-  state_ = STATE_POINTS;
+  if (n > 0) {
+    state_ = STATE_POINTS;
+  } else if (position_ >= rings_end_) {
+    state_ = STATE_DONE;
+  }
 
   return CASS_OK;
 }

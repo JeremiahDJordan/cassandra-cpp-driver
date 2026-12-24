@@ -50,6 +50,7 @@ enum DateRangeBoundType {
 };
 
 enum WkbGeometryType {
+  WKB_GEOMETRY_TYPE_INVALID = 0,
   WKB_GEOMETRY_TYPE_POINT = 1,
   WKB_GEOMETRY_TYPE_LINESTRING = 2,
   WKB_GEOMETRY_TYPE_POLYGON = 3,
@@ -129,7 +130,7 @@ inline cass_double_t decode_double(const cass_byte_t* bytes, WkbByteOrder byte_o
   if (byte_order != native_byte_order()) {
     cass_uint64_t temp;
     memcpy(&temp, bytes, sizeof(cass_uint64_t));
-    swap_uint64(temp);
+    temp = swap_uint64(temp);
     memcpy(&value, &temp, sizeof(cass_uint64_t));
   } else {
     memcpy(&value, bytes, sizeof(cass_uint64_t));
@@ -141,12 +142,15 @@ inline cass_uint32_t decode_uint32(const cass_byte_t* bytes, WkbByteOrder byte_o
   cass_uint32_t value;
   memcpy(&value, bytes, sizeof(cass_uint32_t));
   if (byte_order != native_byte_order()) {
-    swap_uint32(value);
+    value = swap_uint32(value);
   }
   return value;
 }
 
 inline WkbGeometryType decode_header(const cass_byte_t* bytes, WkbByteOrder* byte_order) {
+  if (bytes[0] != WKB_BYTE_ORDER_BIG_ENDIAN && bytes[0] != WKB_BYTE_ORDER_LITTLE_ENDIAN) {
+    return WKB_GEOMETRY_TYPE_INVALID;
+  }
   *byte_order = static_cast<WkbByteOrder>(bytes[0]);
   return static_cast<WkbGeometryType>(decode_uint32(bytes + 1, *byte_order));
 }
