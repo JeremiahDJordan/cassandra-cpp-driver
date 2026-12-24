@@ -46,7 +46,7 @@ void cass_session_free(CassSession* session) {
   // This attempts to close the session because the joining will
   // hang indefinitely otherwise. This causes minimal delay
   // if the session is already closed.
-  session->close()->wait();
+  session->close_and_wait();
 
   delete session->from();
 }
@@ -256,9 +256,6 @@ private:
         session_->notify_connect_failed(error_code_, error_message_);
       } else {
         session_->notify_connected();
-        session_->cluster()->start_monitor_reporting(to_string(session_->client_id()),
-                                                     to_string(session_->session_id()),
-                                                     session_->config());
       }
       l.unlock(); // Unlock before destroying the object
       dec_ref();

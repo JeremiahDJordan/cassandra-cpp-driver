@@ -289,12 +289,164 @@ public:
       request->write(mockssandra::OPCODE_RESULT, body);
     }
   };
+
+  /**
+   * Holds the responses to "STARTUP" requests after a number of them until it's released.
+   */
+  class HoldStartup : public mockssandra::Action {
+  public:
+    HoldStartup(int count, const Future::Ptr& held, const Future::Ptr& release)
+        : count_(count)
+        , held_(held)
+        , release_(release) {}
+
+    virtual void on_run(mockssandra::Request* request) const {
+      if (count_.fetch_sub(1) <= 0) {
+        held_->set();
+        release_->wait_for(WAIT_FOR_TIME);
+      }
+      run_next(request);
+    }
+
+  private:
+    mutable Atomic<int> count_;
+    Future::Ptr held_;
+    Future::Ptr release_;
+  };
+
+  static Future::Ptr create_future() {
+    return Future::Ptr(new Future(Future::FUTURE_TYPE_GENERIC));
+  }
+
+  struct CloseInCallback {
+    Session* session;
+    Future::Ptr close_future;
+    Future::Ptr done;
+
+    static void on_connect(CassFuture* future, void* data) {
+      CloseInCallback* self = static_cast<CloseInCallback*>(data);
+      self->close_future = self->session->close();
+      self->done->set();
+    }
+  };
+
+  struct FreeSession {
+    CassSession* session;
+    Future::Ptr started;
+    Future::Ptr done;
+
+    static void run(void* data) {
+      FreeSession* self = static_cast<FreeSession*>(data);
+      self->started->set();
+      cass_session_free(self->session);
+      self->done->set();
+    }
+  };
 };
 
 TEST_F(SessionUnitTest, ExecuteQueryNotConnected) {
   Session session;
   Future::Ptr future = session.execute(Request::ConstPtr(new QueryRequest("blah", 0)));
   ASSERT_EQ(CASS_ERROR_LIB_NO_HOSTS_AVAILABLE, future->error()->code);
+}
+
+TEST_F(SessionUnitTest, CloseWhileConnecting) {
+  enum { CONTROL_CONNECTION_FAILS, CONTROL_CONNECTION, POOLS, DONE };
+
+  for (int i = CONTROL_CONNECTION_FAILS; i < DONE; ++i) {
+    Future::Ptr held(create_future());
+    Future::Ptr release(create_future());
+    mockssandra::SimpleRequestHandlerBuilder builder;
+    mockssandra::Action::Builder& startup = builder.on(mockssandra::OPCODE_STARTUP);
+    startup.execute(new HoldStartup(i == POOLS ? 1 : 0, held, release));
+    if (i == CONTROL_CONNECTION_FAILS) {
+      startup.close();
+    } else {
+      startup.ready();
+    }
+    mockssandra::SimpleCluster cluster(builder.build());
+    ASSERT_EQ(cluster.start_all(), 0);
+
+    Config config;
+    config.contact_points().push_back(Address("127.0.0.1", 9042));
+    Session session;
+
+    Future::Ptr connect_future(session.connect(config));
+    ASSERT_TRUE(held->wait_for(WAIT_FOR_TIME));
+    Future::Ptr close_future(session.close());
+    release->set();
+    ASSERT_TRUE(close_future->wait_for(WAIT_FOR_TIME));
+    EXPECT_FALSE(close_future->error());
+    ASSERT_TRUE(connect_future->wait_for(WAIT_FOR_TIME));
+    ASSERT_TRUE(connect_future->error());
+    EXPECT_EQ(i == CONTROL_CONNECTION_FAILS ? CASS_ERROR_LIB_NO_HOSTS_AVAILABLE
+                                            : CASS_ERROR_LIB_UNABLE_TO_CONNECT,
+              connect_future->error()->code);
+
+    if (i != CONTROL_CONNECTION_FAILS) { // It can connect again
+      connect(config, &session);
+      close(&session);
+    }
+  }
+}
+
+TEST_F(SessionUnitTest, CloseInConnectCallback) {
+  Future::Ptr held(create_future());
+  Future::Ptr release(create_future());
+  mockssandra::SimpleRequestHandlerBuilder builder;
+  builder.on(mockssandra::OPCODE_STARTUP).execute(new HoldStartup(0, held, release)).ready();
+  mockssandra::SimpleCluster cluster(builder.build());
+  ASSERT_EQ(cluster.start_all(), 0);
+
+  Config config;
+  config.contact_points().push_back(Address("127.0.0.1", 9042));
+
+  // Not freed if the callback blocks
+  CloseInCallback* close = new CloseInCallback();
+  close->session = new Session();
+  close->done = create_future();
+  Future::Ptr connect_future(close->session->connect(config));
+  connect_future->set_callback(CloseInCallback::on_connect, close);
+  release->set();
+
+  ASSERT_TRUE(close->done->wait_for(WAIT_FOR_TIME)) << "The callback blocks";
+  ASSERT_TRUE(close->close_future->wait_for(WAIT_FOR_TIME));
+  EXPECT_FALSE(close->close_future->error());
+  delete close->session;
+  delete close;
+}
+
+TEST_F(SessionUnitTest, FreeWhileClosing) {
+  Future::Ptr held(create_future());
+  Future::Ptr release(create_future());
+  mockssandra::SimpleRequestHandlerBuilder builder;
+  builder.on(mockssandra::OPCODE_STARTUP).execute(new HoldStartup(0, held, release)).ready();
+  mockssandra::SimpleCluster cluster(builder.build());
+  ASSERT_EQ(cluster.start_all(), 0);
+
+  Config config;
+  config.contact_points().push_back(Address("127.0.0.1", 9042));
+
+  // Not freed if freeing the session blocks
+  FreeSession* free_session = new FreeSession();
+  Session* session = new Session();
+  free_session->session = CassSession::to(session);
+  free_session->started = create_future();
+  free_session->done = create_future();
+  Future::Ptr connect_future(session->connect(config));
+  ASSERT_TRUE(held->wait_for(WAIT_FOR_TIME));
+  Future::Ptr close_future(session->close());
+
+  uv_thread_t thread;
+  ASSERT_EQ(0, uv_thread_create(&thread, FreeSession::run, free_session));
+  ASSERT_TRUE(free_session->started->wait_for(WAIT_FOR_TIME));
+  EXPECT_FALSE(free_session->done->wait_for(100000)); // Waits for the pending close
+  release->set();
+
+  ASSERT_TRUE(free_session->done->wait_for(WAIT_FOR_TIME)) << "Freeing the session blocks";
+  uv_thread_join(&thread);
+  EXPECT_TRUE(close_future->ready());
+  delete free_session;
 }
 
 TEST_F(SessionUnitTest, ReconnectWithoutDelay) {

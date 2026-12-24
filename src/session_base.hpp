@@ -65,12 +65,17 @@ public:
   Future::Ptr connect(const Config& config, const String& keyspace = "");
 
   /**
-   * Close the session. There are not any failure conditions for closing a
-   * session. If the session is already closing/closed the future is simply
-   * set without error.
+   * Close the session. If the session is connecting then it's closed after the
+   * connection process is done. If the session is already closing/closed the
+   * future is set with an error right away.
    * @return A future object for monitoring the closing progress.
    */
   Future::Ptr close();
+
+  /**
+   * Close the session if it isn't closing already, and wait until it's closed.
+   */
+  void close_and_wait();
 
 public:
   CassUuid client_id() const { return client_id_; }
@@ -149,6 +154,10 @@ protected:
 private:
   void on_initialize(ClusterConnector* connector);
 
+  void start_close(const Future::Ptr& future); // The mutex must be held
+
+  void notify_futures(CassError connect_error_code, const String& connect_error_message);
+
 private:
   mutable uv_mutex_t mutex_;
   State state_;
@@ -160,6 +169,7 @@ private:
   String connect_keyspace_;
   CassError connect_error_code_;
   String connect_error_message_;
+  // Both are kept until the next connection process
   Future::Ptr connect_future_;
   Future::Ptr close_future_;
   CassUuid client_id_;

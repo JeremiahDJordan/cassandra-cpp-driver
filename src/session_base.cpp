@@ -39,7 +39,8 @@ public:
 };
 
 SessionBase::SessionBase()
-    : state_(SESSION_STATE_CLOSED) {
+    : state_(SESSION_STATE_CLOSED)
+    , connect_error_code_(CASS_OK) {
   uv_mutex_init(&mutex_);
 
   UuidGen generator;
@@ -91,6 +92,7 @@ Future::Ptr SessionBase::connect(const Config& config, const String& keyspace) {
   config_ = config.new_instance();
   connect_keyspace_ = keyspace;
   connect_future_ = future;
+  close_future_.reset();
   state_ = SESSION_STATE_CONNECTING;
 
   if (config.use_randomized_contact_points()) {
@@ -127,19 +129,40 @@ Future::Ptr SessionBase::close() {
     future->set_error(CASS_ERROR_LIB_UNABLE_TO_CLOSE, "Already closing or closed");
     return future;
   }
+  start_close(future);
+  return future;
+}
+
+void SessionBase::close_and_wait() {
+  ScopedMutex l(&mutex_);
+  if (state_ == SESSION_STATE_CONNECTING || state_ == SESSION_STATE_CONNECTED) {
+    start_close(Future::Ptr(new SessionFuture()));
+  }
+  // Also wait for the callback of a connection process that failed
+  Future::Ptr future(close_future_ ? close_future_ : connect_future_);
+  l.unlock();
+  if (future) future->wait();
+}
+
+void SessionBase::start_close(const Future::Ptr& future) {
+  bool is_connecting = (state_ == SESSION_STATE_CONNECTING);
   state_ = SESSION_STATE_CLOSING;
   close_future_ = future;
-  on_close();
-  return future;
+  if (!is_connecting) on_close(); // Otherwise it's closed when the connection process is done
 }
 
 void SessionBase::notify_connected() {
   ScopedMutex l(&mutex_);
   if (state_ == SESSION_STATE_CONNECTING) {
     state_ = SESSION_STATE_CONNECTED;
-    connect_future_->set();
-    connect_future_.reset();
     cluster_->start_events();
+    cluster_->start_monitor_reporting(to_string(client_id_), to_string(session_id_), config_);
+    Future::Ptr connect_future(connect_future_);
+    l.unlock(); // A callback can use the session
+    connect_future->set();
+  } else if (state_ == SESSION_STATE_CLOSING) {
+    l.unlock();
+    notify_connect_failed(CASS_ERROR_LIB_UNABLE_TO_CONNECT, "Closed while connecting");
   }
 }
 
@@ -149,11 +172,21 @@ void SessionBase::notify_connect_failed(CassError code, const String& message) {
     connect_error_message_ = message;
     on_close();
   } else {
-    ScopedMutex l(&mutex_);
-    state_ = SESSION_STATE_CLOSED;
-    connect_future_->set_error(code, message);
-    connect_future_.reset();
+    notify_futures(code, message);
   }
+}
+
+void SessionBase::notify_futures(CassError connect_error_code,
+                                 const String& connect_error_message) {
+  ScopedMutex l(&mutex_);
+  state_ = SESSION_STATE_CLOSED;
+  Future::Ptr connect_future(connect_future_);
+  Future::Ptr close_future(close_future_);
+  l.unlock(); // A callback can use the session, and another thread can free it
+
+  // This does nothing if the session was connected
+  connect_future->set_error(connect_error_code, connect_error_message);
+  if (close_future) close_future->set();
 }
 
 void SessionBase::notify_closed() {
@@ -173,16 +206,7 @@ void SessionBase::on_connect_failed(CassError code, const String& message) {
 void SessionBase::on_close() { notify_closed(); }
 
 void SessionBase::on_close(Cluster* cluster) {
-  ScopedMutex l(&mutex_);
-  if (state_ == SESSION_STATE_CLOSING) {
-    state_ = SESSION_STATE_CLOSED;
-    close_future_->set();
-    close_future_.reset();
-  } else if (state_ == SESSION_STATE_CONNECTING) {
-    state_ = SESSION_STATE_CLOSED;
-    connect_future_->set_error(connect_error_code_, connect_error_message_);
-    connect_future_.reset();
-  }
+  notify_futures(connect_error_code_, connect_error_message_);
 }
 
 void SessionBase::on_initialize(ClusterConnector* connector) {
