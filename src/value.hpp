@@ -31,13 +31,15 @@ class Value {
 public:
   Value()
       : count_(0)
-      , is_null_(false) {}
+      , is_null_(false)
+      , has_count_(false) {}
 
   // Used for "null" values
   Value(const DataType::ConstPtr& data_type)
       : data_type_(data_type)
       , count_(0)
-      , is_null_(true) {}
+      , is_null_(true)
+      , has_count_(has_count(data_type)) {}
 
   // Used for regular values, tuples, and UDTs
   Value(const DataType::ConstPtr& data_type, Decoder decoder);
@@ -47,7 +49,8 @@ public:
       : data_type_(data_type)
       , count_(count)
       , decoder_(decoder)
-      , is_null_(false) {}
+      , is_null_(false)
+      , has_count_(has_count(data_type)) {}
 
   Decoder decoder() const { return decoder_; }
   ProtocolVersion protocol_version() const { return decoder_.protocol_version(); }
@@ -140,14 +143,48 @@ public:
 
 private:
   friend class Decoder;
-  bool update(const Decoder& decoder);
+
+  static bool has_count(const DataType::ConstPtr& data_type) {
+    return data_type &&
+           (data_type->is_collection() || data_type->is_tuple() || data_type->is_user_type());
+  }
+
+  void set_null() {
+    count_ = 0;
+    decoder_ = Decoder();
+    is_null_ = true;
+  }
+
+  bool update_count();
 
 private:
   DataType::ConstPtr data_type_;
   int32_t count_;
   Decoder decoder_;
   bool is_null_;
+  bool has_count_;
 };
+
+inline bool Decoder::update_value(Value& value) {
+  int32_t size = 0;
+  if (!decode_int32(size)) return false;
+  if (size < 0) {
+    value.set_null();
+    return true;
+  }
+  if (remaining_ < static_cast<size_t>(size)) {
+    notify_error("value", size);
+    return false;
+  }
+  value.decoder_.protocol_version_ = protocol_version_;
+  value.decoder_.input_ = input_;
+  value.decoder_.length_ = size;
+  value.decoder_.remaining_ = size;
+  value.is_null_ = false;
+  input_ += size;
+  remaining_ -= size;
+  return !value.has_count_ || value.update_count();
+}
 
 typedef Vector<Value> OutputValueVec;
 

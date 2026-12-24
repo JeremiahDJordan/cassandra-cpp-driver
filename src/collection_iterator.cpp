@@ -33,11 +33,9 @@ bool CollectionIterator::decode_value() {
     const DataType::ConstPtr& data_type =
         (index_ % 2 == 0) ? collection_->primary_data_type() : collection_->secondary_data_type();
     value_ = decoder_.decode_value(data_type);
-  } else {
-    value_ = decoder_.decode_value(collection_->primary_data_type());
+    return value_.is_valid();
   }
-
-  return value_.is_valid();
+  return decoder_.update_value(value_);
 }
 
 bool TupleIterator::next() {
