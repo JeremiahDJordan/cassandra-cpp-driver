@@ -283,6 +283,34 @@ TEST_F(SessionUnitTest, ExecuteQueryNotConnected) {
   ASSERT_EQ(CASS_ERROR_LIB_NO_HOSTS_AVAILABLE, future->error()->code);
 }
 
+TEST_F(SessionUnitTest, CloseWhileSettingKeyspace) {
+  mockssandra::Action::Builder use_with_delay;
+  use_with_delay.wait(200).use_keyspace("foo");
+
+  mockssandra::SimpleRequestHandlerBuilder builder;
+  builder.on(mockssandra::OPCODE_QUERY)
+      .system_local()
+      .system_peers()
+      .is_query("USE foo")
+      .then(use_with_delay)
+      .empty_rows_result(1);
+  mockssandra::SimpleCluster cluster(builder.build());
+  ASSERT_EQ(cluster.start_all(), 0);
+
+  Config config;
+  config.contact_points().push_back(Address("127.0.0.1", 9042));
+  config.set_thread_count_io(2);
+
+  Session session;
+  connect(config, &session);
+
+  // The I/O thread without requests closes before the response sets the keyspace of both threads
+  Future::Ptr future(session.execute(Request::ConstPtr(new QueryRequest("USE foo", 0))));
+  close(&session);
+  ASSERT_TRUE(future->wait_for(WAIT_FOR_TIME));
+  EXPECT_FALSE(future->error());
+}
+
 TEST_F(SessionUnitTest, InvalidKeyspace) {
   mockssandra::SimpleRequestHandlerBuilder builder;
   builder.on(mockssandra::OPCODE_QUERY)

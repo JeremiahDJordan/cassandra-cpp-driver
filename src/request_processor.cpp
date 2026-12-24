@@ -106,16 +106,16 @@ private:
 
 class SetKeyspaceProcessor : public Task {
 public:
-  SetKeyspaceProcessor(const ConnectionPoolManager::Ptr& manager, const String& keyspace,
+  SetKeyspaceProcessor(const RequestProcessor::Ptr& request_processor, const String& keyspace,
                        const KeyspaceChangedHandler::Ptr& handler)
-      : manager_(manager)
+      : request_processor_(request_processor)
       , keyspace_(keyspace)
       , handler_(handler) {}
 
-  virtual void run(EventLoop* event_loop) { manager_->set_keyspace(keyspace_); }
+  virtual void run(EventLoop* event_loop) { request_processor_->internal_set_keyspace(keyspace_); }
 
 private:
-  ConnectionPoolManager::Ptr manager_;
+  const RequestProcessor::Ptr request_processor_;
   const String keyspace_;
   KeyspaceChangedHandler::Ptr handler_;
 };
@@ -234,9 +234,9 @@ void RequestProcessor::set_keyspace(const String& keyspace,
   // otherwise we're on a different thread so we'll wait for the keyspace
   // to be set in a task on the event loop thread.
   if (event_loop_->is_running_on()) {
-    connection_pool_manager_->set_keyspace(keyspace);
+    internal_set_keyspace(keyspace);
   } else {
-    event_loop_->add(new SetKeyspaceProcessor(connection_pool_manager_, keyspace, handler));
+    event_loop_->add(new SetKeyspaceProcessor(Ptr(this), keyspace, handler));
   }
 }
 
@@ -435,6 +435,10 @@ const LoadBalancingPolicy::Vec& RequestProcessor::load_balancing_policies() cons
   return load_balancing_policies_;
 }
 
+void RequestProcessor::internal_set_keyspace(const String& keyspace) {
+  if (connection_pool_manager_) connection_pool_manager_->set_keyspace(keyspace);
+}
+
 void RequestProcessor::internal_host_add(const Host::Ptr& host) {
   if (connection_pool_manager_) {
     LoadBalancingPolicy::Vec policies = load_balancing_policies();
@@ -487,11 +491,15 @@ void RequestProcessor::start_coalescing() {
 }
 
 void RequestProcessor::on_timeout(MicroTimer* timer) {
+  // Keep alive; processing the last request can close the processor.
+  Ptr processor(this);
+
   // Don't process for more time than the coalesce delay.
   uint64_t processing_time =
       std::min((io_time_during_coalesce_ * settings_.new_request_ratio) / 100,
                settings_.coalesce_delay_us * 1000);
   int processed = process_requests(processing_time);
+  if (!connection_pool_manager_) return; // Closed
 
   connection_pool_manager_->flush();
 
@@ -524,7 +532,10 @@ void RequestProcessor::on_timeout(MicroTimer* timer) {
 }
 
 void RequestProcessor::on_async(Async* async) {
+  Ptr processor(this); // Keep alive
+
   process_requests(0);
+  if (!connection_pool_manager_) return; // Closed
 
   connection_pool_manager_->flush();
 
@@ -569,6 +580,8 @@ int RequestProcessor::process_requests(uint64_t processing_time) {
       }
       request_handler->dec_ref();
     }
+
+    if (!connection_pool_manager_) break; // Closed
 
     if ((processed & 0x3F) == 0 && // Check the finish time every 64 requests
         uv_hrtime() >= finish_time) {

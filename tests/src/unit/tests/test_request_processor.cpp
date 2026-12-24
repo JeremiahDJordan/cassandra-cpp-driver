@@ -147,6 +147,12 @@ public:
 
     const RequestProcessor::Ptr& processor() const { return processor_; }
 
+    RequestProcessor::Ptr release_processor() {
+      RequestProcessor::Ptr processor(processor_);
+      processor_.reset();
+      return processor;
+    }
+
     void set_processor(const RequestProcessor::Ptr& processor) {
       ScopedMutex lock(&mutex_);
       processor_ = processor;
@@ -227,8 +233,10 @@ public:
     typedef SharedRefPtr<UpDownListener> Ptr;
 
     UpDownListener(const Future::Ptr& up_future, const Future::Ptr& down_future,
-                   const Host::Ptr& target_host = Host::Ptr())
-        : up_future_(up_future)
+                   const Host::Ptr& target_host = Host::Ptr(),
+                   const Future::Ptr& close_future = Future::Ptr())
+        : CloseListener(close_future)
+        , up_future_(up_future)
         , down_future_(down_future)
         , target_host_(target_host) {}
 
@@ -655,6 +663,64 @@ TEST_F(RequestProcessorUnitTest, NoHostsAvailable) {
   ASSERT_EQ(CASS_ERROR_LIB_NO_HOSTS_AVAILABLE, response_future->error()->code);
 
   processor->close();
+  ASSERT_TRUE(close_future->wait_for(WAIT_FOR_TIME));
+}
+
+// Queue a request and close the processor in the same event-loop task.
+class ProcessRequestAndClose : public Task {
+public:
+  ProcessRequestAndClose(const RequestProcessor::Ptr& processor,
+                         const RequestHandler::Ptr& request_handler)
+      : processor_(processor)
+      , request_handler_(request_handler) {}
+
+  virtual void run(EventLoop* event_loop) {
+    processor_->process_request(request_handler_);
+    processor_->close();
+  }
+
+private:
+  RequestProcessor::Ptr processor_;
+  RequestHandler::Ptr request_handler_;
+};
+
+TEST_F(RequestProcessorUnitTest, CloseWithFailingRequest) {
+  mockssandra::SimpleCluster cluster(simple());
+  ASSERT_EQ(cluster.start_all(), 0);
+
+  Future::Ptr close_future(new Future());
+  Future::Ptr down_future(new Future());
+  CloseListener::Ptr listener(
+      new UpDownListener(Future::Ptr(new Future()), down_future, Host::Ptr(), close_future));
+
+  HostMap hosts(generate_hosts(1));
+  Future::Ptr connect_future(new Future());
+  RequestProcessorInitializer::Ptr initializer(new RequestProcessorInitializer(
+      hosts.begin()->second, PROTOCOL_VERSION, hosts, TokenMap::Ptr(), "",
+      bind_callback(on_connected, connect_future.get())));
+
+  initializer->with_listener(listener.get())->initialize(event_loop());
+
+  ASSERT_TRUE(connect_future->wait_for(WAIT_FOR_TIME));
+  ASSERT_FALSE(connect_future->error());
+  RequestProcessor::Ptr processor(connect_future->processor());
+
+  // Remove the only host so closing completes immediately without active connections.
+  processor->notify_host_removed(hosts.begin()->second);
+  ASSERT_TRUE(down_future->wait_for(WAIT_FOR_TIME));
+
+  ResponseFuture::Ptr response_future(new ResponseFuture());
+  Request::ConstPtr request(new QueryRequest("SELECT * FROM table"));
+  RequestHandler::Ptr request_handler(new RequestHandler(request, response_future));
+  processor.reset();
+  // Drop the last external reference so the processor is destroyed on close.
+  event_loop()->add(
+      new ProcessRequestAndClose(connect_future->release_processor(), request_handler));
+
+  ASSERT_TRUE(response_future->wait_for(WAIT_FOR_TIME));
+  ASSERT_TRUE(response_future->error());
+  EXPECT_EQ(CASS_ERROR_LIB_NO_HOSTS_AVAILABLE, response_future->error()->code);
+
   ASSERT_TRUE(close_future->wait_for(WAIT_FOR_TIME));
 }
 

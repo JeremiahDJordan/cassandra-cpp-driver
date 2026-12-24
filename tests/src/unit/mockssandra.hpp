@@ -706,6 +706,7 @@ public:
   void write(int16_t stream, int8_t opcode, const String& body);
   void error(int32_t code, const String& message);
   void wait(uint64_t timeout, const Action* action);
+  void cancel_wait();
   void close();
 
   bool decode_startup(Options* options);
@@ -1012,8 +1013,12 @@ public:
       , is_registered_for_events_(false) {}
 
   virtual void on_read(const char* data, size_t len);
+  virtual void on_close();
 
   const Cluster* cluster() const { return cluster_; }
+
+  void add_waiting_request(Request* request) { waiting_requests_.add_to_back(request); }
+  void remove_waiting_request(Request* request) { waiting_requests_.remove(request); }
 
   int protocol_version() const { return protocol_version_; }
   void set_protocol_version(int protocol_version) { protocol_version_ = protocol_version; }
@@ -1033,6 +1038,7 @@ private:
   int protocol_version_;
   bool is_registered_for_events_;
   Options options_;
+  List<Request> waiting_requests_;
 };
 
 class CloseConnection : public ClientConnection {
