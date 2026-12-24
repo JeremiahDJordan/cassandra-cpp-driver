@@ -23,10 +23,11 @@
 using namespace datastax::internal::core;
 
 bool UserTypeFieldIterator::next() {
-  if (next_ == end_) {
+  // A value can have fewer fields than its type
+  if (next_ == end_ || decoder_.remaining() == 0 || error_code() != CASS_OK) {
     return false;
   }
   current_ = next_++;
   value_ = decoder_.decode_value(current_->type);
-  return value_.is_valid();
+  return value_.is_valid() || set_damaged();
 }

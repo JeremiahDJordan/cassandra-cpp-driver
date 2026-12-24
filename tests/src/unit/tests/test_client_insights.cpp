@@ -114,7 +114,7 @@ public:
             new InsightsRpcQuery(rpc_payload_latch_)) // Allow RPC calls to be stored in cluster
         .is_query("wait")
         .then(mockssandra::Action::Builder().wait(2000).void_result()) // Allow queries to build up
-        .void_result();
+        .empty_rows_result(1);
     if (supports_lz4) builder.on(mockssandra::OPCODE_OPTIONS).supported_lz4("LZ4");
 
     return builder.build();

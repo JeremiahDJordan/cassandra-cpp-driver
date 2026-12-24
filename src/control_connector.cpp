@@ -207,7 +207,7 @@ void ControlConnector::query_hosts() {
 void ControlConnector::handle_query_hosts(HostsConnectorRequestCallback* callback) {
   ResultResponse::Ptr local_result(callback->result("local"));
   const Host::Ptr& connected_host = connection_->host();
-  if (local_result && local_result->row_count() > 0) {
+  if (local_result && has_valid_rows(local_result.get()) && local_result->row_count() > 0) {
     connected_host->set(&local_result->first_row(), settings_.use_token_aware_routing);
     hosts_[connected_host->address()] = connected_host;
     server_version_ = connected_host->server_version();
@@ -220,6 +220,11 @@ void ControlConnector::handle_query_hosts(HostsConnectorRequestCallback* callbac
 
   ResultResponse::Ptr peers_result(callback->result("peers"));
   if (peers_result) {
+    if (!has_valid_rows(peers_result.get())) {
+      on_error(CONTROL_CONNECTION_ERROR_HOSTS,
+               "Invalid rows in " + connection_->address_string() + "'s peers system table");
+      return;
+    }
     ResultIterator rows(peers_result.get());
     while (rows.next()) {
       Address address;
@@ -285,6 +290,16 @@ void ControlConnector::query_schema() {
 }
 
 void ControlConnector::handle_query_schema(SchemaConnectorRequestCallback* callback) {
+  for (ChainedRequestCallback::Map::const_iterator it = callback->responses().begin(),
+                                                   end = callback->responses().end();
+       it != end; ++it) {
+    if (it->second->opcode() == CQL_OPCODE_RESULT &&
+        !has_valid_rows(static_cast<const ResultResponse*>(it->second.get()))) {
+      on_error(CONTROL_CONNECTION_ERROR_SCHEMA, "Invalid rows in the schema table " + it->first);
+      return;
+    }
+  }
+
   schema_.keyspaces = callback->result("keyspaces");
   schema_.tables = callback->result("tables");
   schema_.views = callback->result("views");

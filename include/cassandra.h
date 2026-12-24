@@ -10208,13 +10208,39 @@ cass_iterator_fields_from_aggregate_meta(const CassAggregateMeta* aggregate_meta
 /**
  * Advance the iterator to the next row, column or collection item.
  *
+ * The iteration also ends if a row, an item of a collection or tuple, or a field of a user
+ * defined type is damaged. Use cass_iterator_error_code() to find out.
+ *
  * @public @memberof CassIterator
  *
  * @param[in] iterator
  * @return false if no more rows, columns or items, otherwise true
+ *
+ * @see cass_iterator_error_code()
  */
 CASS_EXPORT cass_bool_t
 cass_iterator_next(CassIterator* iterator);
+
+/**
+ * Gets the reason why cass_iterator_next() returned false.
+ *
+ * Damaged data is reported by the iterators of results, lists, sets, maps, tuples and the
+ * fields of user defined types. A damaged row is reported by the iterator of the result.
+ *
+ * Tuples and user defined types can have fewer values than their type has fields. This
+ * isn't an error.
+ *
+ * @public @memberof CassIterator
+ *
+ * @param[in] iterator
+ * @return CASS_OK if there are no more rows, columns or items, or
+ * CASS_ERROR_LIB_NOT_ENOUGH_DATA if a row, an item of a collection or tuple, or a field of a
+ * user defined type is damaged.
+ *
+ * @see cass_iterator_next()
+ */
+CASS_EXPORT CassError
+cass_iterator_error_code(const CassIterator* iterator);
 
 /**
  * Gets the row at the result iterator's current position.

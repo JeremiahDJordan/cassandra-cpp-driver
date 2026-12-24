@@ -28,7 +28,8 @@ namespace datastax { namespace internal { namespace core {
 class Iterator : public Allocated {
 public:
   Iterator(CassIteratorType type)
-      : type_(type) {}
+      : type_(type)
+      , error_code_(CASS_OK) {}
 
   virtual ~Iterator() {}
 
@@ -36,8 +37,18 @@ public:
 
   virtual bool next() = 0;
 
+  CassError error_code() const { return error_code_; }
+
+protected:
+  // Ends the iteration because the data is damaged.
+  bool set_damaged() {
+    error_code_ = CASS_ERROR_LIB_NOT_ENOUGH_DATA;
+    return false;
+  }
+
 private:
   const CassIteratorType type_;
+  CassError error_code_;
 };
 
 }}} // namespace datastax::internal::core

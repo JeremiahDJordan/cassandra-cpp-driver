@@ -37,8 +37,9 @@ public:
   }
 
   virtual bool next() {
-    return (index_ + 1 < result_->row_count()) &&
-           (++index_ < 1 || decode_next_row(decoder_, row_.values));
+    if (index_ + 1 >= result_->row_count() || error_code() != CASS_OK) return false;
+    if (++index_ < 1 || decode_next_row(decoder_, row_.values)) return true;
+    return set_damaged();
   }
 
   const Row* row() const {
@@ -52,6 +53,20 @@ private:
   int32_t index_;
   Row row_;
 };
+
+/**
+ * Check that a result has rows with metadata, and that all of them can be decoded.
+ *
+ * @param result
+ * @return false if the result has no metadata or a damaged row.
+ */
+inline bool has_valid_rows(const ResultResponse* result) {
+  if (result->kind() != CASS_RESULT_KIND_ROWS || result->no_metadata()) return false;
+  ResultIterator rows(result);
+  while (rows.next()) {
+  }
+  return rows.error_code() == CASS_OK;
+}
 
 }}} // namespace datastax::internal::core
 
