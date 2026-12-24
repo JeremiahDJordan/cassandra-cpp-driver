@@ -162,6 +162,10 @@ ssize_t ResponseMessage::decode(const char* input, size_t size) {
       opcode_ = *(buffer++);
 
       decode_int32(buffer, length_);
+      if (length_ < 0) {
+        LOG_ERROR("Invalid length of response body: %d", length_);
+        return -1;
+      }
 
       if (is_compressed() && !allows_compression_) {
         LOG_ERROR("Received a compressed response, but compression wasn't negotiated");
@@ -181,6 +185,10 @@ ssize_t ResponseMessage::decode(const char* input, size_t size) {
       // The payloads of a split message are read together with the bytes that follow them.
       response_body_->set_buffer(static_cast<size_t>(length_) +
                                  (uses_segments_ ? CASS_SEGMENT_EXTRA_SIZE : 0));
+      if (!response_body_->buffer()) {
+        LOG_ERROR("Unable to allocate %d bytes for a response body", length_);
+        return -1;
+      }
       body_buffer_pos_ = response_body_->data();
     } else {
       // We haven't received all the data for the header. We consume the

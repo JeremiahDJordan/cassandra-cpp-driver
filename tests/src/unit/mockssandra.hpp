@@ -368,6 +368,7 @@ struct QueryParameters {
   String keyspace;
 };
 
+int32_t encode_int16(int16_t value, String* output);
 int32_t encode_int32(int32_t value, String* output);
 int32_t encode_string(const String& value, String* output);
 int32_t encode_string_map(const Map<String, Vector<String> >& value, String* output);

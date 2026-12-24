@@ -100,7 +100,7 @@ CassError cass_error_result_arg_type(const CassErrorResult* error_result, size_t
   if (error_result->code() != CQL_ERROR_FUNCTION_FAILURE) {
     return CASS_ERROR_LIB_INVALID_ERROR_RESULT_TYPE;
   }
-  if (index > error_result->arg_types().size()) {
+  if (index >= error_result->arg_types().size()) {
     return CASS_ERROR_LIB_INDEX_OUT_OF_BOUNDS;
   }
   StringRef arg_type_ref = error_result->arg_types()[index];

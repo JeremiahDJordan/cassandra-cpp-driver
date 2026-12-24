@@ -709,6 +709,13 @@ static const char* table_column_name(const VersionNumber& server_version) {
   return server_version >= VersionNumber(3, 0, 0) ? "table_name" : "columnfamily_name";
 }
 
+static bool is_string_list(const Value* value) {
+  return value != NULL && !value->is_null() &&
+         (value->value_type() == CASS_VALUE_TYPE_LIST ||
+          value->value_type() == CASS_VALUE_TYPE_SET) &&
+         value->primary_value_type() == CASS_VALUE_TYPE_VARCHAR;
+}
+
 static const char* signature_column_name(const VersionNumber& server_version) {
   return server_version >= VersionNumber(3, 0, 0) ? "argument_types" : "signature";
 }
@@ -970,7 +977,7 @@ void MetadataBase::add_json_list_field(const Row* row, const String& name) {
 
   Vector<char> buf = value->decoder().as_vector();
   json::Document d;
-  d.ParseInsitu(&buf[0]);
+  d.ParseInsitu<rapidjson::kParseIterativeFlag>(&buf[0]);
 
   if (d.HasParseError()) {
     LOG_ERROR("Unable to parse JSON (array) for column '%s'", name.c_str());
@@ -986,6 +993,11 @@ void MetadataBase::add_json_list_field(const Row* row, const String& name) {
   Collection collection(
       CollectionType::list(DataType::Ptr(new DataType(CASS_VALUE_TYPE_TEXT)), false), d.Size());
   for (json::Value::ConstValueIterator i = d.Begin(); i != d.End(); ++i) {
+    if (!i->IsString()) {
+      LOG_ERROR("Expected strings in JSON array for column '%s'", name.c_str());
+      fields_[name] = MetadataField(name);
+      return;
+    }
     collection.append(CassString(i->GetString(), i->GetStringLength()));
   }
 
@@ -1008,7 +1020,7 @@ const Value* MetadataBase::add_json_map_field(const Row* row, const String& name
 
   Vector<char> buf = value->decoder().as_vector();
   json::Document d;
-  d.ParseInsitu(&buf[0]);
+  d.ParseInsitu<rapidjson::kParseIterativeFlag>(&buf[0]);
 
   if (d.HasParseError()) {
     LOG_ERROR("Unable to parse JSON (object) for column '%s'", name.c_str());
@@ -1026,6 +1038,10 @@ const Value* MetadataBase::add_json_map_field(const Row* row, const String& name
                                             false),
                         2 * d.MemberCount());
   for (json::Value::ConstMemberIterator i = d.MemberBegin(); i != d.MemberEnd(); ++i) {
+    if (!i->value.IsString()) {
+      LOG_ERROR("Expected strings in JSON object for column '%s'", name.c_str());
+      return (fields_[name] = MetadataField(name)).value();
+    }
     collection.append(CassString(i->name.GetString(), i->name.GetStringLength()));
     collection.append(CassString(i->value.GetString(), i->value.GetStringLength()));
   }
@@ -1313,10 +1329,11 @@ void TableMetadataBase::build_keys_and_sort(const VersionNumber& server_version,
     ColumnMetadata::Vec columns;
     columns.reserve(columns_.size());
 
-    std::copy(partition_key_.begin(), partition_key_.end(),
-              std::back_inserter<ColumnMetadata::Vec>(columns));
-    std::copy(clustering_key_.begin(), clustering_key_.end(),
-              std::back_inserter<ColumnMetadata::Vec>(columns));
+    // There's no column for a missing position
+    std::remove_copy(partition_key_.begin(), partition_key_.end(),
+                     std::back_inserter<ColumnMetadata::Vec>(columns), ColumnMetadata::Ptr());
+    std::remove_copy(clustering_key_.begin(), clustering_key_.end(),
+                     std::back_inserter<ColumnMetadata::Vec>(columns), ColumnMetadata::Ptr());
 
     for (ColumnMetadata::Vec::const_iterator i = columns_.begin(), end = columns_.end(); i != end;
          ++i) {
@@ -1345,7 +1362,7 @@ void TableMetadataBase::build_keys_and_sort(const VersionNumber& server_version,
 
       ParseResult::Ptr key_validator =
           DataTypeClassNameParser::parse_with_composite(get_string_field("key_validator"), cache);
-      size_t size = key_validator->types().size();
+      size_t size = key_validator ? key_validator->types().size() : 0;
       partition_key_.reserve(size);
       for (size_t i = 0; i < size; ++i) {
         String key_alias;
@@ -1378,8 +1395,10 @@ void TableMetadataBase::build_keys_and_sort(const VersionNumber& server_version,
       // TODO: Figure out how to test these special cases and properly document them here
       ParseResult::Ptr comparator =
           DataTypeClassNameParser::parse_with_composite(get_string_field("comparator"), cache);
-      size_t size = comparator->types().size();
-      if (comparator->is_composite()) {
+      size_t size = comparator ? comparator->types().size() : 0;
+      if (size == 0) {
+        LOG_ERROR("Invalid comparator for table '%s'", name().c_str());
+      } else if (comparator->is_composite()) {
         if (!comparator->collections().empty() ||
             (column_aliases.size() == size - 1 &&
              comparator->types().back()->value_type() == CASS_VALUE_TYPE_TEXT)) {
@@ -1474,7 +1493,7 @@ void TableMetadata::key_aliases(SimpleDataTypeCache& cache, KeyAliases* output) 
                          // aliases
     ParseResult::Ptr key_validator_type =
         DataTypeClassNameParser::parse_with_composite(get_string_field("key_validator"), cache);
-    const size_t count = key_validator_type->types().size();
+    const size_t count = key_validator_type ? key_validator_type->types().size() : 0;
     OStringStream ss("key");
     for (size_t i = 0; i < count; ++i) {
       if (i > 0) {
@@ -1634,7 +1653,7 @@ AggregateMetadata::AggregateMetadata(const VersionNumber& server_version,
   }
 
   value = add_field(buffer, row, "final_func");
-  if (value != NULL && value->value_type() == CASS_VALUE_TYPE_VARCHAR) {
+  if (state_type_ && value != NULL && value->value_type() == CASS_VALUE_TYPE_VARCHAR) {
     StringVec final_func_signature;
     final_func_signature.push_back(state_type_->to_string());
     String full_final_func_name(
@@ -1644,7 +1663,7 @@ AggregateMetadata::AggregateMetadata(const VersionNumber& server_version,
   }
 
   value = add_field(buffer, row, "state_func");
-  if (value != NULL && value->value_type() == CASS_VALUE_TYPE_VARCHAR) {
+  if (state_type_ && value != NULL && value->value_type() == CASS_VALUE_TYPE_VARCHAR) {
     StringVec state_func_signature;
     state_func_signature.push_back(state_type_->to_string());
     CollectionIterator iterator(signature);
@@ -1659,8 +1678,14 @@ AggregateMetadata::AggregateMetadata(const VersionNumber& server_version,
 
   value = add_field(buffer, row, "initcond");
   if (value != NULL) {
-    if (value->value_type() == CASS_VALUE_TYPE_BLOB) {
-      init_cond_ = Value(state_type_, value->decoder());
+    if (state_type_ && value->value_type() == CASS_VALUE_TYPE_BLOB) {
+      Decoder decoder(value->decoder());
+      int32_t count = 0;
+      if (!state_type_->is_collection()) {
+        init_cond_ = Value(state_type_, decoder);
+      } else if (decoder.decode_collection_count(state_type_->is_map(), count)) {
+        init_cond_ = Value(state_type_, count, decoder);
+      }
     } else if (server_version >= VersionNumber(3, 0, 0) &&
                value->value_type() == CASS_VALUE_TYPE_VARCHAR) {
       init_cond_ = Value(cache.by_value_type(CASS_VALUE_TYPE_VARCHAR), value->decoder());
@@ -1687,7 +1712,9 @@ IndexMetadata::Ptr IndexMetadata::from_row(const String& index_name, const RefBu
 void IndexMetadata::update(StringRef kind, const Value* options) {
   type_ = index_type_from_string(kind);
 
-  if (options != NULL && options->value_type() == CASS_VALUE_TYPE_MAP) {
+  if (options == NULL) return;
+
+  if (options->value_type() == CASS_VALUE_TYPE_MAP) {
     MapIterator iterator(options);
     while (iterator.next()) {
       if (iterator.key()->to_string_ref() == "target") {
@@ -1722,7 +1749,7 @@ void IndexMetadata::update_legacy(StringRef index_type, const ColumnMetadata* co
                                   const Value* options) {
   type_ = index_type_from_string(index_type);
   target_ = target_from_legacy(column, options);
-  options_ = *options;
+  if (options != NULL) options_ = *options;
 }
 
 String IndexMetadata::target_from_legacy(const ColumnMetadata* column, const Value* options) {
@@ -1841,6 +1868,11 @@ ColumnMetadata::ColumnMetadata(const VersionNumber& server_version, SimpleDataTy
     add_field(buffer, row, "index_name");
     add_json_map_field(row, "index_options");
   }
+
+  if (!data_type_) {
+    data_type_ = DataType::ConstPtr(new CustomType(
+        get_string_field(server_version >= VersionNumber(3, 0, 0) ? "type" : "validator")));
+  }
 }
 
 void Metadata::InternalData::update_keyspaces(const VersionNumber& server_version,
@@ -1883,7 +1915,7 @@ void Metadata::InternalData::update_tables(const VersionNumber& server_version,
       continue;
     }
 
-    if (keyspace_name != temp_keyspace_name) {
+    if (keyspace == NULL || keyspace_name != temp_keyspace_name) {
       keyspace_name = temp_keyspace_name;
       keyspace = get_or_create_keyspace(keyspace_name);
     }
@@ -1916,7 +1948,7 @@ void Metadata::InternalData::update_views(const VersionNumber& server_version,
       continue;
     }
 
-    if (keyspace_name != temp_keyspace_name) {
+    if (keyspace == NULL || keyspace_name != temp_keyspace_name) {
       keyspace_name = temp_keyspace_name;
       keyspace = get_or_create_keyspace(keyspace_name);
     }
@@ -1969,7 +2001,7 @@ void Metadata::InternalData::update_user_types(const VersionNumber& server_versi
       continue;
     }
 
-    if (keyspace_name != temp_keyspace_name) {
+    if (keyspace == NULL || keyspace_name != temp_keyspace_name) {
       keyspace_name = temp_keyspace_name;
       keyspace = get_or_create_keyspace(keyspace_name);
     }
@@ -2050,12 +2082,12 @@ void Metadata::InternalData::update_functions(const VersionNumber& server_versio
 
     const Value* signature = row->get_by_name(signature_column_name(server_version));
     if (!row->get_string_by_name("keyspace_name", &temp_keyspace_name) ||
-        !row->get_string_by_name("function_name", &function_name) || signature == NULL) {
+        !row->get_string_by_name("function_name", &function_name) || !is_string_list(signature)) {
       LOG_ERROR("Unable to get column value for 'keyspace_name', 'function_name' or 'signature'");
       continue;
     }
 
-    if (keyspace_name != temp_keyspace_name) {
+    if (keyspace == NULL || keyspace_name != temp_keyspace_name) {
       keyspace_name = temp_keyspace_name;
       keyspace = get_or_create_keyspace(keyspace_name);
     }
@@ -2082,12 +2114,12 @@ void Metadata::InternalData::update_aggregates(const VersionNumber& server_versi
 
     const Value* signature = row->get_by_name(signature_column_name(server_version));
     if (!row->get_string_by_name("keyspace_name", &temp_keyspace_name) ||
-        !row->get_string_by_name("aggregate_name", &aggregate_name) || signature == NULL) {
+        !row->get_string_by_name("aggregate_name", &aggregate_name) || !is_string_list(signature)) {
       LOG_ERROR("Unable to get column value for 'keyspace_name', 'aggregate_name' or 'signature'");
       continue;
     }
 
-    if (keyspace_name != temp_keyspace_name) {
+    if (keyspace == NULL || keyspace_name != temp_keyspace_name) {
       keyspace_name = temp_keyspace_name;
       keyspace = get_or_create_keyspace(keyspace_name);
     }
@@ -2155,7 +2187,7 @@ void Metadata::InternalData::update_columns(const VersionNumber& server_version,
       continue;
     }
 
-    if (keyspace_name != temp_keyspace_name) {
+    if (keyspace == NULL || keyspace_name != temp_keyspace_name) {
       keyspace_name = temp_keyspace_name;
       keyspace = get_or_create_keyspace(keyspace_name);
       table_or_view_name.clear();
@@ -2214,7 +2246,7 @@ void Metadata::InternalData::update_legacy_indexes(const VersionNumber& server_v
       continue;
     }
 
-    if (keyspace_name != temp_keyspace_name) {
+    if (keyspace == NULL || keyspace_name != temp_keyspace_name) {
       keyspace_name = temp_keyspace_name;
       keyspace = get_or_create_keyspace(keyspace_name);
       table_name.clear();
@@ -2265,7 +2297,7 @@ void Metadata::InternalData::update_indexes(const VersionNumber& server_version,
       continue;
     }
 
-    if (keyspace_name != temp_keyspace_name) {
+    if (keyspace == NULL || keyspace_name != temp_keyspace_name) {
       keyspace_name = temp_keyspace_name;
       keyspace = get_or_create_keyspace(keyspace_name);
       table_name.clear();
@@ -2278,6 +2310,7 @@ void Metadata::InternalData::update_indexes(const VersionNumber& server_version,
       table->clear_indexes();
     }
 
+    if (!table) continue;
     table->add_index(IndexMetadata::from_row(index_name, buffer, row));
   }
 }

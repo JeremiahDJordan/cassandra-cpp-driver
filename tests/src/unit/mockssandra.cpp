@@ -1609,9 +1609,16 @@ void EmptyRowsResult::on_run(Request* request) const {
   } else {
     String body;
     encode_int32(RESULT_ROWS, &body);
-    encode_int32(0, &body);         // Flags
-    encode_int32(0, &body);         // Column count
+    encode_int32(RESULT_FLAG_GLOBAL_TABLESPEC, &body); // Flags
+    encode_int32(1, &body);                            // Column count
+    encode_string("keyspace", &body);
+    encode_string("table", &body);
+    encode_string("column", &body);
+    encode_int16(TYPE_VARCHAR, &body);
     encode_int32(row_count, &body); // Row count
+    for (int32_t i = 0; i < row_count; ++i) {
+      encode_int32(-1, &body); // Null
+    }
     request->write(OPCODE_RESULT, body);
   }
 }

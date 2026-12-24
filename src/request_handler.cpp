@@ -554,7 +554,12 @@ void RequestExecution::on_result_response(Connection* connection, ResponseMessag
                      "Expected metadata but no metadata in response (see CASSANDRA-8054)");
             return;
           }
-          result->set_metadata(prepared_metadata_entry()->result_metadata());
+          if (!result->set_metadata(prepared_metadata_entry()->result_metadata())) {
+            set_error(CASS_ERROR_LIB_UNEXPECTED_RESPONSE,
+                      "Unable to decode the rows with the columns of the prepared statement. "
+                      "If the table has changed, prepare the statement again.");
+            return;
+          }
         } else if (result->metadata_changed()) {
           const ExecuteRequest* execute = static_cast<const ExecuteRequest*>(request());
           notify_result_metadata_changed(connection,
@@ -563,6 +568,11 @@ void RequestExecution::on_result_response(Connection* connection, ResponseMessag
                                              : execute->prepared()->keyspace(),
                                          request(), result);
         }
+      } else if (result->no_metadata()) {
+        connection->defunct();
+        set_error(CASS_ERROR_LIB_UNEXPECTED_RESPONSE,
+                  "Expected metadata but no metadata in response");
+        return;
       }
 
       if (!response->response_body()->has_tracing_id() ||
