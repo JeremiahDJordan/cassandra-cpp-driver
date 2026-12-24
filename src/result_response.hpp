@@ -65,6 +65,11 @@ public:
   StringRef paging_state() const { return paging_state_; }
   StringRef prepared_id() const { return prepared_id_; }
   StringRef result_metadata_id() const { return result_metadata_id_; }
+
+  // The keyspace that a statement was prepared in. It isn't part of the response.
+  const String& prepared_keyspace() const { return prepared_keyspace_; }
+  void set_prepared_keyspace(const String& keyspace) { prepared_keyspace_ = keyspace; }
+
   StringRef keyspace() const { return keyspace_; }
   StringRef table() const { return table_; }
 
@@ -109,6 +114,7 @@ private:
   StringRef paging_state_;       // row paging
   StringRef prepared_id_;        // prepared result
   StringRef result_metadata_id_; // prepared result, protocol v5/DSEv2
+  String prepared_keyspace_;     // prepared result
   StringRef change_;             // schema change
   StringRef keyspace_;           // rows, set keyspace, and schema change
   StringRef table_;              // rows, and schema change

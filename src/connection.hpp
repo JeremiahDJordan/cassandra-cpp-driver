@@ -18,6 +18,7 @@
 
 #include "event_response.hpp"
 #include "request_callback.hpp"
+#include "segment.hpp"
 #include "socket.hpp"
 #include "stream_manager.hpp"
 
@@ -35,15 +36,21 @@ class Connection;
  */
 class ConnectionHandler : public SocketHandler {
 public:
-  ConnectionHandler(Connection* connection)
-      : connection_(connection) {}
+  ConnectionHandler(Connection* connection, ReadBufferCache* read_buffers = NULL)
+      : SocketHandler(read_buffers)
+      , connection_(connection)
+      , is_reading_body_(false)
+      , used_buffers_(NULL) {}
 
+  virtual void alloc_buffer(size_t suggested_size, uv_buf_t* buf);
   virtual void on_read(Socket* socket, ssize_t nread, const uv_buf_t* buf);
   virtual void on_write(Socket* socket, int status, SocketRequest* request);
   virtual void on_close();
 
 private:
   Connection* connection_;
+  bool is_reading_body_;
+  ReadBufferCache* used_buffers_; // The cache of the current read buffer
 };
 
 /**
@@ -120,7 +127,9 @@ private:
  *
  * @see Connector
  */
-class Connection : public RefCounted<Connection> {
+class Connection
+    : public RefCounted<Connection>
+    , private SegmentHandler {
   friend class ConnectionConnector;
   friend class ConnectionHandler;
   friend class SslConnectionHandler;
@@ -191,6 +200,15 @@ public:
   void defunct();
 
   /**
+   * Read and write segments from now on (protocol v5).
+   *
+   * @param use_lz4 true if the handshake enabled compression.
+   * @param buffers A cache for buffers that fit a segment. If it's NULL, the connection uses a
+   * cache of its own.
+   */
+  void start_segments(bool use_lz4 = false, ReadBufferCache* buffers = NULL);
+
+  /**
    * Set the listener that will handle events for the connection.
    *
    * @param listener The connection listener.
@@ -209,7 +227,9 @@ public:
   const Address& resolved_address() const { return socket_->address(); }
   const Host::Ptr& host() const { return host_; }
   ProtocolVersion protocol_version() const { return protocol_version_; }
-  const String& keyspace() { return keyspace_; }
+  bool uses_lz4() const { return socket_->uses_lz4(); }
+  const String& keyspace() const { return keyspace_; }
+  const String& unquoted_keyspace() const { return unquoted_keyspace_; }
   uv_loop_t* loop() { return socket_->loop(); }
   const uv_tcp_t* handle() const { return socket_->handle(); }
 
@@ -221,6 +241,15 @@ private:
   void on_write(int status, RequestCallback* request);
   void on_read(const char* buf, size_t size);
   void on_close();
+
+  bool is_using_segments() const { return segment_reader_; }
+  size_t decode_messages(const char* buf, size_t size);
+  size_t remaining_read(char** pos) const;
+
+  // Segment handler methods
+
+  virtual char* split_payload(size_t size, bool* is_last);
+  virtual bool on_payload(const char* payload, size_t size, bool is_self_contained);
 
 private:
   void restart_heartbeat_timer();
@@ -237,11 +266,15 @@ private:
 
   List<SocketRequest> pending_reads_;
   ScopedPtr<ResponseMessage> response_;
+  ReadBufferCache segment_buffers_;
+  ReadBufferCache* used_segment_buffers_; // NULL without segments
+  ScopedPtr<SegmentReader> segment_reader_;
 
   ConnectionListener* listener_;
 
   ProtocolVersion protocol_version_;
-  String keyspace_;
+  String keyspace_; // Quoted if it's case-sensitive
+  String unquoted_keyspace_;
 
   unsigned int idle_timeout_secs_;
   unsigned int heartbeat_interval_secs_;

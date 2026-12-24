@@ -201,6 +201,12 @@ void PrintTo(CassError error_code, std::ostream* output_stream) {
     case CASS_ERROR_SERVER_WRITE_FAILURE:
       *output_stream << "CASS_ERROR_SERVER_WRITE_FAILURE";
       break;
+    case CASS_ERROR_SERVER_CDC_WRITE_FAILURE:
+      *output_stream << "CASS_ERROR_SERVER_CDC_WRITE_FAILURE";
+      break;
+    case CASS_ERROR_SERVER_CAS_WRITE_UNKNOWN:
+      *output_stream << "CASS_ERROR_SERVER_CAS_WRITE_UNKNOWN";
+      break;
     case CASS_ERROR_SERVER_SYNTAX_ERROR:
       *output_stream << "CASS_ERROR_SERVER_SYNTAX_ERROR";
       break;

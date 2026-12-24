@@ -200,6 +200,49 @@ cass_cluster_set_blacklist_dc_filtering(cluster, "");
 cass_cluster_free(cluster);
 ```
 
+## Protocol Version
+
+The driver uses protocol version v4 with Apache Cassandra by default. Protocol
+version v5 is supported by Cassandra 4.0 and later. It adds checksums to the
+data that's sent over the network, supports setting the keyspace of a query, and
+keeps the result metadata of prepared statements up to date when the schema
+changes.
+
+```c
+CassCluster* cluster = cass_cluster_new();
+
+cass_cluster_set_protocol_version(cluster, CASS_PROTOCOL_VERSION_V5);
+
+/* ... */
+
+cass_cluster_free(cluster);
+```
+
+The same protocol version is used for all hosts. If a host is older than
+Cassandra 4.0 when the session connects, the driver uses v4.
+
+### Compression
+
+The driver can compress requests and responses with LZ4. This saves network
+traffic, but needs more CPU time in the client and in the server. It's disabled
+by default, and requires a driver that's built with the `CASS_USE_LZ4` CMake
+option.
+
+```c
+CassCluster* cluster = cass_cluster_new();
+
+/* Compression is currently only used with protocol version v5 */
+cass_cluster_set_protocol_version(cluster, CASS_PROTOCOL_VERSION_V5);
+
+if (cass_cluster_set_compression(cluster, CASS_COMPRESSION_LZ4) != CASS_OK) {
+  /* The driver was built without LZ4 */
+}
+
+/* ... */
+
+cass_cluster_free(cluster);
+```
+
 ## Speculative Execution
 
 For certain applications it is of the utmost importance to minimize latency.

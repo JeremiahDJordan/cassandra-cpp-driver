@@ -95,6 +95,8 @@ private:
   virtual void on_prepared_metadata_changed(const String& id,
                                             const PreparedMetadata::Entry::Ptr& entry);
 
+  virtual PreparedMetadata::Entry::Ptr prepared_metadata(const String& id) const;
+
   virtual void on_close(RequestProcessor* processor);
 
   using RequestProcessorListener::on_connect; // Intentional overload

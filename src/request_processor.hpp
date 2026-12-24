@@ -285,6 +285,7 @@ private:
 
   virtual void on_prepared_metadata_changed(const String& id,
                                             const PreparedMetadata::Entry::Ptr& entry);
+  virtual PreparedMetadata::Entry::Ptr prepared_metadata(const String& id) const;
   virtual void on_keyspace_changed(const String& keyspace, KeyspaceChangedResponse handler);
   virtual bool on_wait_for_tracing_data(const RequestHandler::Ptr& request_handler,
                                         const Host::Ptr& current_host,

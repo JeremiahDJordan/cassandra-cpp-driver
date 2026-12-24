@@ -8,6 +8,6 @@ Description: A C/C++ client driver for Apache Cassandra and DataStax Products
 Version: @version@
 Requires: libuv
 Requires: openssl
-Libs: -L${libdir} -lcassandra_static -lstdc++
+Libs: -L${libdir} -lcassandra_static -lstdc++@lz4_libs@
 Cflags: -I${includedir}
 URL: https://github.com/apache/cassandra-cpp-driver/

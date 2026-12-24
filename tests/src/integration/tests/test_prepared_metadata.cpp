@@ -70,7 +70,6 @@ public:
 CASSANDRA_INTEGRATION_TEST_F(PreparedMetadataTests, AlterDoesntUpdateColumnCount) {
   CHECK_FAILURE;
 
-  // Ensure beta protocol is not set
   Session session = default_cluster()
                         .with_protocol_version(CASS_PROTOCOL_VERSION_V4)
                         .connect(keyspace_name_);

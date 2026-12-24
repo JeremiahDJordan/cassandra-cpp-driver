@@ -48,7 +48,7 @@ public:
 
   void add_statement(Statement* statement);
 
-  bool find_prepared_query(const String& id, String* query) const;
+  bool find_prepared_query(const String& id, String* query, String* keyspace) const;
 
   virtual bool get_routing_key(String* routing_key) const;
 

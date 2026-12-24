@@ -80,6 +80,11 @@ Integration::Integration()
     system_schema_keyspaces_ = "system_schema.keyspaces";
   }
 
+  // The driver uses protocol v4 by default, but v5 is supported by Cassandra 4.0 and later
+  if (Options::is_cassandra() && server_version_ >= "4.0.0") {
+    protocol_version_ = CASS_PROTOCOL_VERSION_V5;
+  }
+
   // Get the name of the test and the case/suite it belongs to
   const TestInfo* test_information = UnitTest::GetInstance()->current_test_info();
   test_name_ = test_information->name();

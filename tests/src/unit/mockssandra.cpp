@@ -43,6 +43,8 @@ using datastax::internal::Memory;
 using datastax::internal::OStringStream;
 using datastax::internal::ScopedMutex;
 using datastax::internal::trim;
+using datastax::internal::core::Buffer;
+using datastax::internal::core::BufferVec;
 using datastax::internal::core::UuidGen;
 
 #define SSL_BUF_SIZE 8192
@@ -1360,6 +1362,10 @@ Action::Builder& Action::Builder::auth_success(const String& token) {
 
 Action::Builder& Action::Builder::supported() { return execute(new SendSupported()); }
 
+Action::Builder& Action::Builder::supported_lz4(const String& name) {
+  return execute(new SendSupportedLz4(name));
+}
+
 Action::Builder& Action::Builder::up_event(const Address& address) {
   return execute(new SendUpEvent(address));
 }
@@ -1459,7 +1465,11 @@ Request::Request(int8_t version, int8_t flags, int16_t stream, int8_t opcode, co
 void Request::write(int8_t opcode, const String& body) { write(stream_, opcode, body); }
 
 void Request::write(int16_t stream, int8_t opcode, const String& body) {
-  client_->write(encode_header(version_, flags_, stream, opcode, body.size()) + body);
+  client_->write_message(encode_header(version_, flags_, stream, opcode, body.size()) + body);
+  if (version_ == 5 && opcode_ == OPCODE_STARTUP &&
+      (opcode == OPCODE_READY || opcode == OPCODE_AUTHENTICATE)) {
+    client_->start_segments();
+  }
 }
 
 void Request::error(int32_t code, const String& message) {
@@ -1499,8 +1509,11 @@ bool Request::decode_query(String* query, QueryParameters* params) {
 }
 
 bool Request::decode_execute(String* id, QueryParameters* params) {
-  return decode_query_params(version_, decode_string(start(), end(), id), end(), true, params) ==
-         end();
+  const char* pos = decode_string(start(), end(), id);
+  if (version_ >= 5) {
+    pos = decode_string(pos, end(), &params->result_metadata_id);
+  }
+  return decode_query_params(version_, pos, end(), true, params) == end();
 }
 
 bool Request::decode_prepare(String* query, PrepareParameters* params) {
@@ -1546,6 +1559,15 @@ void SendAuthSuccess::on_run(Request* request) const {
 void SendSupported::on_run(Request* request) const {
   String body;
   encode_uint16(0, &body);
+  request->write(OPCODE_SUPPORTED, body);
+}
+
+void SendSupportedLz4::on_run(Request* request) const {
+  Map<String, Vector<String> > options;
+  options["COMPRESSION"].push_back("snappy");
+  options["COMPRESSION"].push_back(name);
+  String body;
+  encode_string_map(options, &body);
   request->write(OPCODE_SUPPORTED, body);
 }
 
@@ -1986,6 +2008,7 @@ const RequestHandler* RequestHandler::Builder::build() {
   handler->actions_[OPCODE_QUERY].reset(actions_[OPCODE_QUERY].build());
   handler->actions_[OPCODE_PREPARE].reset(actions_[OPCODE_PREPARE].build());
   handler->actions_[OPCODE_EXECUTE].reset(actions_[OPCODE_EXECUTE].build());
+  handler->actions_[OPCODE_BATCH].reset(actions_[OPCODE_BATCH].build());
   handler->actions_[OPCODE_REGISTER].reset(actions_[OPCODE_REGISTER].build());
   handler->actions_[OPCODE_AUTH_RESPONSE].reset(actions_[OPCODE_AUTH_RESPONSE].build());
 
@@ -2087,7 +2110,41 @@ void ProtocolHandler::decode_body(ClientConnection* client, const char* body, in
   request_handler_->run(request.get());
 }
 
-void ClientConnection::on_read(const char* data, size_t len) { handler_.decode(this, data, len); }
+void ClientConnection::on_read(const char* data, size_t len) {
+  if (!segment_reader_) {
+    handler_.decode(this, data, len);
+  } else if (!segment_reader_->read(data, len)) {
+    close();
+  }
+}
+
+bool ClientConnection::on_payload(const char* payload, size_t size, bool is_self_contained) {
+  handler_.decode(this, payload, size);
+  return true;
+}
+
+bool ClientConnection::uses_lz4() const {
+  for (Options::const_iterator it = options_.begin(), end = options_.end(); it != end; ++it) {
+    if (it->first == "COMPRESSION") return it->second == "lz4";
+  }
+  return false;
+}
+
+void ClientConnection::start_segments() {
+  segment_reader_.reset(new SegmentReader(this, &segment_buffers_, uses_lz4()));
+}
+
+void ClientConnection::write_message(const String& message) {
+  if (!segment_reader_) {
+    write(message);
+    return;
+  }
+
+  BufferVec segments;
+  encode_segments(BufferVec(1, Buffer(message.data(), message.size())),
+                  Vector<size_t>(1, message.size()), uses_lz4(), &segments);
+  write(segments[0].data(), segments[0].size());
+}
 
 Event::Event(const String& event_body)
     : event_body_(event_body) {}
@@ -2098,7 +2155,7 @@ void Event::run(internal::ServerConnection* server_connection) {
        it != end; ++it) {
     ClientConnection* client = static_cast<ClientConnection*>(*it);
     if (client->is_registered_for_events() && client->protocol_version() > 0) {
-      client->write(
+      client->write_message(
           encode_header(client->protocol_version(), 0, -1, OPCODE_EVENT, event_body_.size()) +
           event_body_);
     }

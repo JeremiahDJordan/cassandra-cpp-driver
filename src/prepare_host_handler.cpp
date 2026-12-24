@@ -18,6 +18,7 @@
 
 #include "prepare_host_handler.hpp"
 
+#include "error_response.hpp"
 #include "prepare_request.hpp"
 #include "protocol.hpp"
 #include "query_request.hpp"
@@ -109,7 +110,7 @@ void PrepareHostHandler::prepare_next() {
     PrepareRequest::Ptr prepare_request(new PrepareRequest(query));
 
     // Set the keyspace in case per request keyspaces are supported
-    prepare_request->set_keyspace(current_keyspace_);
+    prepare_request->set_keyspace((*current_entry_it_)->keyspace());
 
     PrepareCallback::Ptr callback(new PrepareCallback(prepare_request, Ptr(this)));
     if (connection_->write(callback) < 0) {
@@ -160,9 +161,15 @@ PrepareHostHandler::PrepareCallback::PrepareCallback(
     , handler_(handler) {}
 
 void PrepareHostHandler::PrepareCallback::on_internal_set(ResponseMessage* response) {
-  LOG_DEBUG("Successfully prepared query \"%s\" on host %s while preparing all queries",
-            static_cast<const PrepareRequest*>(request())->query().c_str(),
-            handler_->host()->address_string().c_str());
+  const String& query(static_cast<const PrepareRequest*>(request())->query());
+  if (response->opcode() == CQL_OPCODE_ERROR) {
+    LOG_WARN("Unable to prepare query \"%s\" on host %s while preparing all queries: %s",
+             query.c_str(), handler_->host()->address_string().c_str(),
+             static_cast<ErrorResponse*>(response->response_body().get())->error_message().c_str());
+  } else {
+    LOG_DEBUG("Successfully prepared query \"%s\" on host %s while preparing all queries",
+              query.c_str(), handler_->host()->address_string().c_str());
+  }
   handler_->prepare_next();
 }
 

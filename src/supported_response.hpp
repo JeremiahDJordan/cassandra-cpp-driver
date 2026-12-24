@@ -44,6 +44,11 @@ private:
   StringMultimap supported_options_;
 };
 
+/**
+ * Determine if a server supports compression with LZ4.
+ */
+bool supports_lz4(const StringMultimap& supported_options);
+
 }}} // namespace datastax::internal::core
 
 #endif

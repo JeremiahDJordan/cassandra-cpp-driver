@@ -53,6 +53,7 @@ struct ConnectionSettings {
   unsigned int idle_timeout_secs;
   unsigned int heartbeat_interval_secs;
   bool no_compact;
+  CassCompressionType compression;
   String application_name;
   String application_version;
   String client_id;
@@ -196,6 +197,8 @@ private:
   void finish();
 
   void on_error(ConnectionError code, const String& message);
+  void maybe_start_segments();
+  bool can_use_lz4() const;
   void on_ready_or_set_keyspace();
   void on_ready_or_register_for_events();
   void on_supported(ResponseMessage* response);

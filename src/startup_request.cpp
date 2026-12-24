@@ -40,8 +40,11 @@ int StartupRequest::encode(ProtocolVersion version, RequestCallback* callback,
   options["CQL_VERSION"] = CASS_DEFAULT_CQL_VERSION;
   options["DRIVER_NAME"] = driver_name();
   options["DRIVER_VERSION"] = driver_version();
-  if (no_compact_enabled_) {
+  if (no_compact_enabled_ && version != CASS_PROTOCOL_VERSION_V5) {
     options["NO_COMPACT"] = "true";
+  }
+  if (use_lz4_) {
+    options["COMPRESSION"] = "lz4";
   }
 
   for (OptionsMap::const_iterator it = options.begin(), end = options.end(); it != end; ++it) {

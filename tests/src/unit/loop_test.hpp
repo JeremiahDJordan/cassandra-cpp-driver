@@ -30,6 +30,8 @@
 
 class LoopTest : public Unit {
 public:
+  LoopTest() { loop()->data = NULL; } // Driver code expects an EventLoop* or NULL.
+
   uv_loop_t* loop() { return &loop_; }
 
   virtual void SetUp() {

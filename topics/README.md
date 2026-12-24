@@ -248,7 +248,6 @@ Here are some features that are missing from the C/C++ driver, but are included
 with other drivers. The schedule for these features can be found on the
 [CASSCPP project] of the ASF JIRA.
 
-- Compression
 - Schema event registration and notification
 - Callback interfaces for load balancing, authentication, reconnection and retry
 

@@ -24,6 +24,7 @@
 #include "logger.hpp"
 #include "ready_response.hpp"
 #include "result_response.hpp"
+#include "segment.hpp"
 #include "supported_response.hpp"
 
 #include <cstring>
@@ -100,6 +101,16 @@ bool ResponseMessage::allocate_body(int8_t opcode) {
   }
 }
 
+size_t ResponseMessage::remaining_body(char** pos) const {
+  if (!is_header_received_ || is_body_ready_ || body_buffer_pos_ == NULL || length_ <= 0) return 0;
+
+  const size_t frame_size = header_size_ + length_;
+  if (received_ >= frame_size) return 0;
+
+  *pos = body_buffer_pos_;
+  return frame_size - received_;
+}
+
 ssize_t ResponseMessage::decode(const char* input, size_t size) {
   const char* input_pos = input;
 
@@ -116,6 +127,10 @@ ssize_t ResponseMessage::decode(const char* input, size_t size) {
         header_size_ = CASS_HEADER_SIZE_V3;
       } else {
         header_size_ = CASS_HEADER_SIZE_V1_AND_V2;
+      }
+      if (uses_segments_ && version_ != CASS_PROTOCOL_VERSION_V5) {
+        LOG_ERROR("Invalid protocol version of a message in a segment: %d", version_);
+        return -1;
       }
     }
 
@@ -151,7 +166,9 @@ ssize_t ResponseMessage::decode(const char* input, size_t size) {
         return -1;
       }
 
-      response_body_->set_buffer(length_);
+      // The payloads of a split message are read together with the bytes that follow them.
+      response_body_->set_buffer(static_cast<size_t>(length_) +
+                                 (uses_segments_ ? CASS_SEGMENT_EXTRA_SIZE : 0));
       body_buffer_pos_ = response_body_->data();
     } else {
       // We haven't received all the data for the header. We consume the
@@ -170,7 +187,7 @@ ssize_t ResponseMessage::decode(const char* input, size_t size) {
     size_t overage = received_ - frame_size;
     size_t needed = remaining - overage;
 
-    memcpy(body_buffer_pos_, input_pos, needed);
+    if (input_pos != body_buffer_pos_) memcpy(body_buffer_pos_, input_pos, needed);
     body_buffer_pos_ += needed;
     input_pos += needed;
     assert(body_buffer_pos_ == response_body_->data() + length_);
@@ -197,7 +214,7 @@ ssize_t ResponseMessage::decode(const char* input, size_t size) {
   } else {
     // We haven't received all the data for the frame. We consume the entire
     // buffer.
-    memcpy(body_buffer_pos_, input_pos, remaining);
+    if (input_pos != body_buffer_pos_) memcpy(body_buffer_pos_, input_pos, remaining);
     body_buffer_pos_ += remaining;
     return size;
   }

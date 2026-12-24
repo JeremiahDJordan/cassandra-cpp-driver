@@ -216,7 +216,7 @@ void BatchRequest::add_statement(Statement* statement) {
   statements_.push_back(Statement::Ptr(statement));
 }
 
-bool BatchRequest::find_prepared_query(const String& id, String* query) const {
+bool BatchRequest::find_prepared_query(const String& id, String* query, String* keyspace) const {
   for (StatementVec::const_iterator it = statements_.begin(), end = statements_.end(); it != end;
        ++it) {
     const Statement::Ptr& statement(*it);
@@ -224,6 +224,7 @@ bool BatchRequest::find_prepared_query(const String& id, String* query) const {
       ExecuteRequest* execute_request = static_cast<ExecuteRequest*>(statement.get());
       if (execute_request->prepared()->id() == id) {
         *query = execute_request->prepared()->query();
+        *keyspace = execute_request->prepared()->keyspace();
         return true;
       }
     }

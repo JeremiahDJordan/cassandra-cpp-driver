@@ -130,6 +130,9 @@ public:
                                    const KeyspaceChangedHandler::Ptr& handler) {}
   virtual void on_prepared_metadata_changed(const String& id,
                                             const PreparedMetadata::Entry::Ptr& entry) {}
+  virtual PreparedMetadata::Entry::Ptr prepared_metadata(const String& id) const {
+    return PreparedMetadata::Entry::Ptr();
+  }
   virtual void on_close(RequestProcessor* processor) {}
 };
 
@@ -326,6 +329,10 @@ void RequestProcessor::on_close(ConnectionPoolManager* manager) {
 void RequestProcessor::on_prepared_metadata_changed(const String& id,
                                                     const PreparedMetadata::Entry::Ptr& entry) {
   listener_->on_prepared_metadata_changed(id, entry);
+}
+
+PreparedMetadata::Entry::Ptr RequestProcessor::prepared_metadata(const String& id) const {
+  return listener_->prepared_metadata(id);
 }
 
 void RequestProcessor::on_keyspace_changed(const String& keyspace,
