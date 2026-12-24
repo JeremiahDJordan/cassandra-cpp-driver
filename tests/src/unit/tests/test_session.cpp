@@ -297,6 +297,39 @@ TEST_F(SessionUnitTest, ExecuteQueryNotConnected) {
   ASSERT_EQ(CASS_ERROR_LIB_NO_HOSTS_AVAILABLE, future->error()->code);
 }
 
+TEST_F(SessionUnitTest, ReconnectWithoutDelay) {
+  mockssandra::SimpleCluster cluster(simple());
+  ASSERT_EQ(cluster.start_all(), 0);
+
+  TestHostListener::Ptr listener(new TestHostListener());
+
+  Config config;
+  config.contact_points().push_back(Address("127.0.0.1", 9042));
+  config.set_constant_reconnect(0);
+  config.set_host_listener(listener);
+  Session session;
+  connect(config, &session);
+
+  cluster.stop_all();
+  HostEventFuture::Event event;
+  do { // The control connection has no host to connect to
+    event = listener->wait_for_event(WAIT_FOR_TIME);
+  } while (event.first != HostEventFuture::STOP_NODE && event.first != HostEventFuture::INVALID);
+  EXPECT_EQ(HostEventFuture::STOP_NODE, event.first);
+  ASSERT_EQ(cluster.start_all(), 0);
+
+  bool is_connected = false;
+  for (int i = 0; i < 500 && !is_connected; ++i) {
+    Future::Ptr future(session.execute(Request::ConstPtr(new QueryRequest("query", 0))));
+    ASSERT_TRUE(future->wait_for(WAIT_FOR_TIME));
+    is_connected = !future->error();
+    if (!is_connected) test::Utils::msleep(10);
+  }
+  EXPECT_TRUE(is_connected);
+
+  close(&session);
+}
+
 TEST_F(SessionUnitTest, ExecuteQueryWithoutMetadata) {
   mockssandra::SimpleRequestHandlerBuilder builder;
   builder.on(mockssandra::OPCODE_QUERY)

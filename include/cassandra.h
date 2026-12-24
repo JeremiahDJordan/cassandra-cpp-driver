@@ -1781,7 +1781,8 @@ cass_cluster_set_reconnect_wait_time(CassCluster* cluster,
  *
  * @param[in] cluster
  * @param[in] delay_ms Time in milliseconds to delay attempting a reconnection;
- * 0 to perform a reconnection immediately.
+ * 0 to perform a reconnection immediately. The control connection always waits
+ * at least 1 millisecond.
  */
 CASS_EXPORT void
 cass_cluster_set_constant_reconnect(CassCluster* cluster,
